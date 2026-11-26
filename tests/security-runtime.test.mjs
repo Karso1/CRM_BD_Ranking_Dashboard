@@ -68,7 +68,10 @@ test('Workers runtime: migration, MFA gates, CSRF, administration, immediate rev
   assert.equal(rootChange.headers.get('Location'),'/');
   const root = cookie(rootChange);
   assert.equal((await get('/api/dashboard',root)).status,200);
+  const personalResponse = await get('/security?lang=en&panel=light',root);
+  assert.equal(personalResponse.headers.get('X-Test-Dashboard-Reads'),'0');
   const accountsResponse = await get('/security/accounts?lang=en&panel=light',root);
+  assert.equal(accountsResponse.headers.get('X-Test-Dashboard-Reads'),'0');
   assert.equal(accountsResponse.headers.get('X-Frame-Options'),'SAMEORIGIN');
   assert.match(accountsResponse.headers.get('Content-Security-Policy'),/frame-ancestors 'self'/);
   const accounts = await accountsResponse.text();
@@ -128,7 +131,9 @@ test('Workers runtime: migration, MFA gates, CSRF, administration, immediate rev
   const createdAdmin = await post('/security/admin/create',{...create,username:'otheradmin',role:'admin',owner:'',manageBd:'yes'},root);
   assert.equal(createdAdmin.status,200);
   const adminTemporary = (await createdAdmin.text()).match(/data-temporary-password>([^<]+)</)[1];
-  const managePage = await (await get('/security/accounts?lang=zh&user=otheradmin',root)).text();
+  const editAccountResponse=await get('/security/accounts?lang=zh&user=otheradmin',root);
+  assert.equal(editAccountResponse.headers.get('X-Test-Dashboard-Reads'),'2');
+  const managePage = await editAccountResponse.text();
   assert.match(managePage,/重置密码/);
   assert.match(managePage,/重置 2FA/);
   assert.doesNotMatch(managePage,/创建并生成临时密码/);

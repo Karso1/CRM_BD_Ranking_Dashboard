@@ -34,8 +34,10 @@ export function bootstrapAccounts(env: Cloudflare.Env): Map<string, AccountBoots
 export async function availableBdOwners(env: Cloudflare.Env): Promise<string[]> {
   const names = new Map<string,string>();
   const normalize = (value:string) => value.normalize('NFKC').trim().toLowerCase();
-  for (const platform of ['business','wallet']) {
-    const snapshot = await env.DASHBOARD_SNAPSHOTS.get(`dashboard:${platform}:latest`,{type:'json'}) as Record<string,unknown> | null;
+  const platforms = ['business','wallet'];
+  const snapshots = await Promise.all(platforms.map(platform=>env.DASHBOARD_SNAPSHOTS.get(`dashboard:${platform}:latest`,{type:'json'})));
+  for (const [index,platform] of platforms.entries()) {
+    const snapshot = snapshots[index] as Record<string,unknown> | null;
     const data = snapshot?.[platform] as {periods?:{overall?:{name?:unknown}[]}[]} | undefined;
     if (!Array.isArray(data?.periods)) continue;
     for (const period of data.periods) {
@@ -249,14 +251,22 @@ export async function securityAccess(request: Request, env: Cloudflare.Env): Pro
       if(view.stage==='challenge')return answer(challengePage(options));
       if(path==='/security/accounts'){
         if(!view.manageBd||view.stage!=='full')return answer(privateResponse(new Response('Forbidden',{status:403})));
-        const legacy=bootstrapAccounts(env),dir=directory(env);await dir.register([...legacy.keys()]);
-        const names=await dir.list(),profiles=await Promise.all(names.map(name=>account(env,name).summary(legacy.get(name))));
+        const legacy=bootstrapAccounts(env),dir=directory(env);
+        const selected=url.searchParams.get('user')??'';
+        const creating=url.searchParams.get('create')==='1';
+        // Editing needs one account, not the entire directory. Listing needs no dashboard data.
+        const names=selected ? [canonicalUsername(selected)] : creating ? [] : [...new Set([...legacy.keys(),...await dir.list()])];
+        const [profiles,audit,bdOwners]=await Promise.all([
+          Promise.all(names.map(name=>account(env,name).summary(legacy.get(name)))),
+          view.primary && !selected && !creating ? dir.audit() : Promise.resolve([]),
+          selected || creating ? availableBdOwners(env) : Promise.resolve([]),
+        ]);
         const saved = url.searchParams.get('saved');
         const message = saved === 'mfa'
           ? (lang === 'zh' ? '已重置 2FA。旧会话已退出。' : '2FA reset. Previous sessions were signed out.')
           : saved === 'permissions' ? (lang === 'zh' ? '权限已保存。' : 'Permissions saved.') : undefined;
-        return answer(accountsPage(profiles.filter((x):x is NonNullable<typeof x>=>x!==null && (view?.primary || x.role==='bd')),view.primary ? await dir.audit() : [],url.searchParams.get('user')??'',{
-          ...options,bdOwners:await availableBdOwners(env),createAccount:url.searchParams.get('create')==='1',
+        return answer(accountsPage(profiles.filter((x):x is NonNullable<typeof x>=>x!==null && (view?.primary || x.role==='bd')),audit,selected,{
+          ...options,bdOwners,createAccount:creating,
           reset: url.searchParams.get('reset')==='mfa'?'mfa':url.searchParams.get('reset')==='password'?'password':undefined,
           message,success:Boolean(message)
         }));

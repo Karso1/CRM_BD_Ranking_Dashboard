@@ -3,8 +3,11 @@ export {UPaySecurityAccount,UPayAccountDirectory} from '../../lib/security-objec
 export default {
  async fetch(request,env){
   if(new URL(request.url).pathname==='/upay-logo.png')return new Response('',{headers:{'Content-Type':'image/png'}});
-  const decision=await securityAccess(request,env);
-  if(decision.response)return decision.response;
+  let reads=0;
+  const original=env.DASHBOARD_SNAPSHOTS;
+  const measured=new Proxy(env,{get(target,key){return key==='DASHBOARD_SNAPSHOTS'?{get(...args){reads++;return original.get(...args);}}:Reflect.get(target,key);}});
+  const decision=await securityAccess(request,measured);
+  if(decision.response){decision.response.headers.set('X-Test-Dashboard-Reads',String(reads));return decision.response;}
   return Response.json({principal:decision.principal,canExport:decision.canExport,canManageAccounts:decision.canManageAccounts,includeInHouse:decision.includeInHouse,viewApiClients:decision.viewApiClients});
  }
 };

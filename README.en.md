@@ -139,6 +139,8 @@ First administrator sign-in migrates existing credentials → enrolls a TOTP aut
 
 The primary account can create/disable/edit/reset team accounts. Editing does not repeat password entry; password/MFA resets require confirmation only, with optional MFA-reset reason. Authorization, session revocation and auditing remain enforced. Account creation retains identity re-verification. Current password limits are 6–128 characters; administrators must use MFA.
 
+Security pages load on demand and retain independent views for short navigation switches; returning after 30 seconds or using refresh reloads the page. Hidden views clear typed credentials/OTPs and do not retain one-time secret pages. Account lists do not fetch business dashboards; creation/editing loads BD choices in parallel, and editing reads only the selected account. Every submission still checks current sessions, permissions and CSRF.
+
 **Assigned BD is a searchable dropdown** populated from the environment's actual dashboard BD names, not historical account input. Server-side validation rejects misspellings and in-house labels and stores the canonical dashboard name.
 
 If the primary cannot sign in, use that environment's local launcher in `06-账号管理`. An independent Ed25519 device key signs a request; the server checks environment, a two-minute window and a one-use nonce, then clears old credentials/MFA/sessions and issues a one-hour temporary password. There is no public browser recovery entry. Possession of the private key grants recovery authority: protect and back it up separately. The owner reenrolls MFA and changes the password afterward. [Security guide](docs/STAGING_ACCOUNT_SECURITY_CN.md).
