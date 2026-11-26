@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refresh a local staging input snapshot after explicit public-data consent."""
+"""Refresh a local staging input snapshot after real-data staging consent."""
 
 from __future__ import annotations
 
@@ -9,6 +9,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools/upw-daily-pipeline"))
+from wallet_data_layout import mapping_workbook
 
 FORMAL_DATA_LINKS = "03-原始数据"
 
@@ -44,8 +47,8 @@ def prepare(platform: str, confirm_public_real_data: bool = False) -> None:
         raise ValueError("平台必须为 upw 或 upb。")
     if not confirm_public_real_data:
         raise RuntimeError(
-            "测试网站是公开访问的。真实业务汇总数据可能被任何拿到网址的人看到；"
-            "确认后请使用 --confirm-public-real-data。"
+            "测试环境将使用真实业务汇总数据，请确认已获准将这些数据更新到测试站；"
+            "确认后请使用 --confirm-public-real-data（保留此参数以兼容既有命令）。"
         )
 
     script = Path(__file__).resolve()
@@ -58,7 +61,7 @@ def prepare(platform: str, confirm_public_real_data: bool = False) -> None:
         pipeline = workspace / "tools" / "upw-daily-pipeline"
         mirror_directory(formal / "total data", pipeline / "staging-inputs" / "total data", workspace)
         mirror_file(
-            formal / "total data" / "代理关系及月份目标.xlsx",
+            mapping_workbook(formal / "total data"),
             pipeline / "staging-inputs" / "代理关系及月份目标.xlsx",
             workspace,
         )
@@ -80,12 +83,12 @@ def prepare(platform: str, confirm_public_real_data: bool = False) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Refresh local staging inputs before an explicitly authorized public staging sync.")
+    parser = argparse.ArgumentParser(description="Refresh local staging inputs before an explicitly authorized real-data staging sync.")
     parser.add_argument("--platform", choices=("upw", "upb"), required=True)
     parser.add_argument(
         "--confirm-public-real-data",
         action="store_true",
-        help="Acknowledge that aggregated real business data will be visible on the public staging site.",
+        help="Authorize copying real aggregate business data for staging; legacy flag name retained for compatibility.",
     )
     args = parser.parse_args()
     try:

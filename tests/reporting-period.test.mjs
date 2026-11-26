@@ -15,6 +15,19 @@ test('future daily points cannot become the default cutoff',()=>assert.equal(exp
 test('UPW and UPB use their own business date at month boundaries',()=>{
  const now=new Date('2026-10-31T20:00:00Z');assert.equal(exports.reportingDate('wallet',now),'2026-11-01');assert.equal(exports.reportingDate('business',now),'2026-10-31');
 });
+test('calendar day counts stay correct across DST, leap days, and reversed ranges',()=>{
+ const previous=process.env.TZ;
+ try {
+  for(const zone of ['America/New_York','Europe/London','Asia/Dubai']){
+   process.env.TZ=zone;
+   assert.equal(exports.reportingDayCount('2026-03-08','2026-03-09'),2,zone);
+   assert.equal(exports.reportingDayCount('2026-03-28','2026-03-30'),3,zone);
+   assert.equal(exports.reportingDayCount('2026-10-31','2026-11-02'),3,zone);
+   assert.equal(exports.reportingDayCount('2024-02-28','2024-03-01'),3,zone);
+   assert.equal(exports.reportingDayCount('2026-11-02','2026-11-01'),0,zone);
+  }
+ } finally { if(previous===undefined)delete process.env.TZ;else process.env.TZ=previous; }
+});
 test('MTD always retains the full monthly target at earlier cutoffs',()=>{
  for(const end of ['2026-11-01','2026-11-07','2026-11-08'])assert.equal(exports.periodTargetWeight('2026-11','2026-11-01',end,'mtd'),1);
 });
@@ -24,4 +37,11 @@ test('cross-month targets prorate by calendar month, not the last downloaded dat
  assert.equal(exports.periodTargetWeight('2026-11','2026-10-30','2026-11-02','range'),2/30);
  assert.equal(exports.periodTargetWeight('2024-02','2024-02-01','2024-02-29','range'),1);
  assert.equal(exports.periodTargetWeight('2026-12','2026-11-01','2026-11-08','range'),0);
+});
+
+test('all-history defaults to January 2026 without inventing unavailable dates',()=>{
+ assert.equal(exports.defaultHistoryStart('2025-04-01','2026-11-10'),'2026-01-01');
+ assert.equal(exports.defaultHistoryStart('2026-01-01','2026-11-10'),'2026-01-01');
+ assert.equal(exports.defaultHistoryStart('2026-03-01','2026-11-10'),'2026-03-01');
+ assert.equal(exports.defaultHistoryStart('2025-04-01','2025-12-31'),'2025-04-01');
 });

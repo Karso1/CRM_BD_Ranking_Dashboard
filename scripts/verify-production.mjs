@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+const rawRoot = fileURLToPath(new URL('../tools/daily-operations/03-原始数据/', import.meta.url));
 
 const snapshot = process.argv.includes('--snapshot');
 const platformArg = process.argv.find((arg) => arg.startsWith('--platform='));
@@ -28,8 +31,8 @@ async function readSourceWithRetry(url) {
 }
 for (const platform of platforms) {
   const settingsPath = platform === 'wallet'
-    ? '/Users/admin/Desktop/upay/UPW每日数据/upw-daily-pipeline/sync.local.json'
-    : '/Users/admin/Desktop/upay/UPB每日数据/upb-daily-pipeline/sync.local.json';
+    ? path.join(rawRoot, 'UPW每日数据/upw-daily-pipeline/sync.local.json')
+    : path.join(rawRoot, 'UPB每日数据/upb-daily-pipeline/sync.local.json');
   const config = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
   const source = new URL(config.endpoint);
   source.searchParams.set('key', config.key);
@@ -41,7 +44,7 @@ for (const platform of platforms) {
   assert.ok(periods?.length, 'Missing periods');
   const latest = periods.reduce((a, p) => p.end > a ? p.end : a, '');
   const pipeline = platform === 'wallet' ? 'UPW每日数据/upw-daily-pipeline' : 'UPB每日数据/upb-daily-pipeline';
-  const csv = fs.readFileSync(`/Users/admin/Desktop/upay/${pipeline}/outputs/history/${platform}_daily_metrics.csv`, 'utf8');
+  const csv = fs.readFileSync(path.join(rawRoot, pipeline, 'outputs/history', `${platform}_daily_metrics.csv`), 'utf8');
   const localLatest = csv.split(/\r?\n/).slice(1).reduce((a, row) => /^\d{4}-\d{2}-\d{2},/.test(row) && row.slice(0,10) > a ? row.slice(0,10) : a, '');
   assert.equal(latest, localLatest, `${platform} local/cloud latest date differs`);
   console.log(JSON.stringify({platform, phase:'source', months:periods.length, latest, seconds:(Date.now()-started)/1000}));

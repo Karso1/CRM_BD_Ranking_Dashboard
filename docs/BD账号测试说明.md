@@ -1,5 +1,7 @@
 # 网站账号与 BD 权限
 
+> 2026-11-25 更新：测试站账号管理已迁入网站，支持停用、临时密码、会话撤销与验证器恢复，管理员强制 2FA。桌面测试站账号入口直接打开网页。请以[测试站安全说明](STAGING_ACCOUNT_SECURITY_CN.md)为准；以下桌面菜单及明文记录说明是正式站仍在使用的旧流程，不能作为测试站当前账号真值。
+
 测试网址：https://upay-bd-ranking-staging.karsol.workers.dev
 正式网址：https://upay-bd-ranking.karsol.workers.dev
 

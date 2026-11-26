@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager, ExitStack
-from datetime import datetime
+from datetime import date, datetime
+import csv
 import fcntl
 import hashlib
 import json
@@ -13,9 +14,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
-from prepare_staging import prepare
+from prepare_staging import prepare, mapping_workbook
 from agent_profiles import export_profiles
 
 WORKSPACE = Path(__file__).resolve().parents[3]
@@ -40,6 +42,31 @@ def output_hashes(output: Path) -> dict:
         for pattern in ("*_daily_metrics.csv", "*_monthly_targets.csv", "agent_profiles.json") for file in output.glob(pattern)}
 
 
+def write_json_atomic(path: Path, value: dict) -> None:
+    """Never leave a half-written success receipt after an interrupted process."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(value, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def data_summary(output: Path, platform: str) -> dict:
+    """Dates describe the actual calculated file, never the run's calendar date."""
+    field = "wallet" if platform == "upw" else "business"
+    dates = []
+    with (output / f"{field}_daily_metrics.csv").open(encoding="utf-8-sig", newline="") as handle:
+        for row in csv.DictReader(handle):
+            dates.append(date.fromisoformat(row["date"]).isoformat())
+    return {"data_through": max(dates) if dates else None, "row_count": len(dates)}
+
+
 def upb_mapping_file(formal: Path) -> Path:
     folder = formal / "BD代理关系目标"
     # glob silently hides OS permission errors, incorrectly reporting "0 files".
@@ -51,8 +78,13 @@ def upb_mapping_file(formal: Path) -> Path:
 
 
 def validated_staging(platform: str) -> dict:
-    staging = plan(platform, "staging")
-    receipt = json.loads((staging["output"] / "last_success.json").read_text(encoding="utf-8"))
+    staging = plan(platform, "staging", resolve_inputs=False)
+    try:
+        receipt = json.loads((staging["output"] / "last_success.json").read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        raise ValueError("测试环境尚无有效验收记录，请先运行测试程序。") from None
+    if not isinstance(receipt, dict):
+        raise ValueError("测试环境验收记录格式不正确，请重新运行测试程序。")
     if receipt.get("environment") != "staging" or receipt.get("mode") != "run" or receipt.get("status") != "verified":
         raise ValueError("测试环境尚无完整运行并验收通过的批次，请先运行测试程序。")
     if receipt.get("code_version") != code_version(platform):
@@ -65,12 +97,14 @@ def validated_staging(platform: str) -> dict:
         raise ValueError("测试输出缺少有效代理名册，已阻止发布；请重新运行测试程序。") from None
     if not isinstance(profiles, list) or not profiles:
         raise ValueError("测试代理名册为空，已阻止发布；请检查原始关系表后重新运行测试程序。")
-    if len(hashes) < 3 or hashes != receipt.get("outputs"):
+    field = "wallet" if platform == "upw" else "business"
+    required = {f"{field}_daily_metrics.csv", f"{field}_monthly_targets.csv", "agent_profiles.json"}
+    if not required.issubset(hashes) or hashes != receipt.get("outputs"):
         raise ValueError("测试输出在验收后发生变化，请重新运行测试程序。")
     return staging
 
 
-def plan(platform: str, environment: str, workspace: Path = WORKSPACE) -> dict:
+def plan(platform: str, environment: str, workspace: Path = WORKSPACE, *, resolve_inputs: bool = True) -> dict:
     if platform not in {"upw", "upb"} or environment not in {"production", "staging"}:
         raise ValueError("必须明确指定 UPW/UPB 和 production/staging。")
     code = workspace / "tools" / f"{platform}-daily-pipeline"
@@ -84,16 +118,18 @@ def plan(platform: str, environment: str, workspace: Path = WORKSPACE) -> dict:
     host = "upay-bd-ranking-staging" if staging else "upay-bd-ranking"
     python = [sys.executable, "-u", "-W", "ignore:Workbook contains no default style:UserWarning:openpyxl.styles.stylesheet"]
     if platform == "upw":
-        mapping = inputs / "代理关系及月份目标.xlsx" if staging else inputs / "total data/代理关系及月份目标.xlsx"
+        mapping = inputs / "代理关系及月份目标.xlsx" if staging else mapping_workbook(inputs / "total data")
         calculate = python + [str(code / "backfill_wallet_history.py"), "--input-dir", str(inputs / "total data"),
             "--mapping-workbook", str(mapping), "--config", str(code / "config.json"), "--output-dir", str(output)]
         sync = python + [str(code / "sync_wallet_dashboard.py"), "--csv", str(output / "wallet_daily_metrics.csv")]
     else:
-        formal_mapping = upb_mapping_file(formal)
-        mapping = inputs / "BD代理关系目标" / formal_mapping.name
+        # Verify/promote use existing calculated output, so they must remain
+        # usable when raw Excel is moved, unavailable, or being edited.
+        formal_mapping = upb_mapping_file(formal) if resolve_inputs else None
+        mapping = inputs / "BD代理关系目标" / formal_mapping.name if formal_mapping else None
         cache = code / "cache/staging/fred_usd_hkd_daily.csv" if staging else production / "cache/fred_usd_hkd_daily.csv"
         calculate = python + [str(code / "build_business_history.py"), "--input-dir", str(inputs),
-            "--config", str(mapping), "--output-dir", str(output), "--fx-cache", str(cache)]
+            "--config", str(mapping), "--output-dir", str(output), "--fx-cache", str(cache)] if mapping else None
         sync = python + [str(code / "sync_business_dashboard.py"), "--daily", str(output / "business_daily_metrics.csv")]
     sync += ["--targets", str(output / f"{field}_monthly_targets.csv"), "--settings", str(settings),
         "--expected-environment", environment, "--dashboard-url", f"https://{host}.karsol.workers.dev/api/dashboard?platform={field}&refresh=1"]
@@ -143,21 +179,36 @@ def main() -> int:
     parser.add_argument("platform", choices=("upw", "upb"))
     parser.add_argument("environment", choices=("staging", "production"))
     parser.add_argument("--mode", choices=("run", "verify", "calculate", "promote"), default="run")
+    parser.add_argument("--upb-calculation", choices=("fast", "full"), default="fast", help="UPB：fast 日常缓存更新；full 历史完整重算。")
+    parser.add_argument("--upw-calculation", choices=("fast", "full"), default="fast", help="UPW：fast 日常缓存更新；full 历史完整重算。")
     parser.add_argument("--dry-run", action="store_true", help="仅检查路径和计划，不计算、不访问网络、不上传。")
     args = parser.parse_args()
+    if args.upw_calculation == "full" and (args.platform != "upw" or args.mode not in {"run", "calculate"}):
+        parser.error("UPW 历史重算只适用于 UPW 的 run/calculate。")
+    if args.upb_calculation == "full" and (args.platform != "upb" or args.mode not in {"run", "calculate"}):
+        parser.error("历史重算只适用于 UPB 的 run/calculate。")
     if args.mode == "promote" and args.environment != "production":
         parser.error("发布测试结果只能选择 production。")
-    execution = plan(args.platform, args.environment)
     if args.dry_run:
-        print(json.dumps(execution, ensure_ascii=False, indent=2, default=str))
-        return 0
+        try:
+            execution = plan(args.platform, args.environment, resolve_inputs=args.mode in {"run", "calculate"})
+            if args.platform == "upb" and execution["calculate"] is not None:
+                execution["calculate"] += ["--calculation-mode", args.upb_calculation]
+            if args.platform == "upw" and execution["calculate"] is not None:
+                execution["calculate"] += ["--calculation-mode", args.upw_calculation]
+            print(json.dumps(execution, ensure_ascii=False, indent=2, default=str))
+            return 0
+        except (OSError, ValueError) as error:
+            print(f"计划检查未完成：{error}", file=sys.stderr)
+            return 1
     os.umask(0o077)
     logs = OPERATIONS / "04-出错时再看" / "运行记录"
     logs.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     path = logs / f"{stamp}-{args.platform}-{args.environment}"
     summary = {"platform": args.platform, "environment": args.environment, "mode": args.mode,
-        "started_at": datetime.now().astimezone().isoformat(), "status": "running", "code_version": code_version(args.platform)}
+        "started_at": datetime.now().astimezone().isoformat(), "status": "running", "code_version": code_version(args.platform),
+        "calculation_mode": args.upb_calculation if args.platform == "upb" else args.upw_calculation}
     started = time.monotonic()
     try:
         with ExitStack() as stack:
@@ -166,12 +217,17 @@ def main() -> int:
                 stack.enter_context(environment_lock("staging"))
             log = stack.enter_context(path.with_suffix(".log").open("w", encoding="utf-8"))
             print(f"平台：{args.platform.upper()} | 环境：{args.environment} | 操作：{args.mode}\n日志：{path.with_suffix('.log')}", flush=True)
+            execution = plan(args.platform, args.environment, resolve_inputs=args.mode in {"run", "calculate"})
+            if args.platform == "upb" and execution["calculate"] is not None:
+                execution["calculate"] += ["--calculation-mode", args.upb_calculation]
+            if args.platform == "upw" and execution["calculate"] is not None:
+                execution["calculate"] += ["--calculation-mode", args.upw_calculation]
             if args.mode != "calculate" and not execution["settings"].is_file():
                 raise RuntimeError(f"缺少同步配置：{execution['settings']}")
             staged = validated_staging(args.platform) if args.mode == "promote" else None
             if args.mode in {"run", "calculate"}:
                 if args.environment == "staging":
-                    # Owner has authorized public staging with real aggregate data.
+                    # Owner has authorized staging updates with real aggregate data.
                     print("[1/3] 更新测试输入副本…", flush=True)
                     prepare(args.platform, confirm_public_real_data=True)
                 execute(execution["calculate"], "[2/3] 计算数据", log)
@@ -190,26 +246,32 @@ def main() -> int:
                 for source in staged["output"].iterdir():
                     if source.is_file() and source.suffix in {".csv", ".json"} and source.name not in {"last_success.json", "pending_sync.json"}:
                         shutil.copy2(source, execution["output"] / source.name)
+            summary["outputs"] = output_hashes(execution["output"])
+            summary.update(data_summary(execution["output"], args.platform))
             if args.mode != "calculate":
                 if args.mode in {"run", "promote"}:
-                    summary["outputs"] = output_hashes(execution["output"])
-                    (execution["output"] / "pending_sync.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+                    write_json_atomic(execution["output"] / "pending_sync.json", summary)
                 command = execution["sync"] + (["--verify-only"] if args.mode == "verify" else [])
                 execute(command, "[3/3] 核验云端和网站" if args.mode == "verify" else "[3/3] 同步并核验云端和网站", log)
             if summary["code_version"] != code_version(args.platform):
                 raise RuntimeError("运行期间代码发生变化，验收记录未发布；请重新运行测试程序。")
+            if summary["outputs"] != output_hashes(execution["output"]):
+                raise RuntimeError("同步期间本地输出发生变化，不能将未核验文件标记为已验收；请重新运行测试程序。")
             summary["status"] = "calculated" if args.mode == "calculate" else "verified"
-            summary["outputs"] = output_hashes(execution["output"])
+            summary["completed_at"] = datetime.now().astimezone().isoformat()
             if args.mode in {"run", "promote"}:
-                (execution["output"] / "last_success.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+                write_json_atomic(execution["output"] / "last_success.json", summary)
+                (execution["output"] / "pending_sync.json").unlink(missing_ok=True)
             elif args.mode == "verify":
                 pending_path = execution["output"] / "pending_sync.json"
                 if pending_path.is_file():
                     pending = json.loads(pending_path.read_text(encoding="utf-8"))
-                    if (pending.get("environment") == args.environment and pending.get("code_version") == summary["code_version"]
+                    if (isinstance(pending, dict) and pending.get("environment") == args.environment and pending.get("code_version") == summary["code_version"]
                             and pending.get("outputs") == summary["outputs"] and pending.get("mode") in {"run", "promote"}):
-                        pending.update(status="verified", recovered_at=datetime.now().astimezone().isoformat())
-                        (execution["output"] / "last_success.json").write_text(json.dumps(pending, ensure_ascii=False, indent=2), encoding="utf-8")
+                        pending.update(status="verified", recovered_at=summary["completed_at"],
+                            completed_at=summary["completed_at"], data_through=summary["data_through"], row_count=summary["row_count"])
+                        write_json_atomic(execution["output"] / "last_success.json", pending)
+                        pending_path.unlink()
             print("完成：本地计算已完成，尚未上传。" if args.mode == "calculate" else "完成：云端和网站数据均已通过验收。", flush=True)
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError, KeyboardInterrupt) as error:
@@ -218,7 +280,7 @@ def main() -> int:
         return 1
     finally:
         summary["duration_seconds"] = round(time.monotonic() - started, 1)
-        path.with_suffix(".json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_json_atomic(path.with_suffix(".json"), summary)
 
 
 if __name__ == "__main__":

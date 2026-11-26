@@ -1,6 +1,6 @@
 # UP Business 每日数据自动处理
 
-该程序读取 `/Users/admin/Desktop/upay/UPB每日数据` 下的后台原始导出，自动计算 UP Business 看板所需的每日数据，不修改原始 Excel 文件。
+该程序读取 `/Users/admin/Desktop/UPay每日数据操作台/02-原始数据/UPB每日数据` 下的后台原始导出，自动计算 UP Business 看板所需的每日数据，不修改原始 Excel 文件。
 
 ## 计算口径
 
@@ -26,7 +26,7 @@
 ## 第一次安装
 
 ```bash
-cd "/Users/admin/Desktop/upay/UPB每日数据/upb-daily-pipeline"
+cd "/Users/admin/Desktop/UPay每日数据操作台/02-原始数据/UPB每日数据/upb-daily-pipeline"
 python3 -m pip install -r requirements.txt
 ```
 

@@ -4,6 +4,11 @@
 from __future__ import annotations
 
 import argparse
+import gzip
+import hashlib
+import os
+import tempfile
+import time
 import csv
 import io
 import json
@@ -95,7 +100,7 @@ def source_version(path: Path) -> tuple[int, int, str]:
     return period, path.stat().st_mtime_ns, path.as_posix()
 
 
-def read_matching_sheet(
+def _read_matching_sheet_uncached(
     path: Path,
     required: Iterable[str],
     wanted: Iterable[str] | None = None,
@@ -117,6 +122,94 @@ def read_matching_sheet(
                 frame.columns = [clean(column) for column in frame.columns]
                 return frame.dropna(how="all"), sheet
     raise ValueError(f"{path.name} 中没有找到所需字段：{', '.join(required_set)}")
+
+
+class ExcelReadCache:
+    """Content-addressed, non-executable cache of parsed raw rows only."""
+    def __init__(self, directory: Path, *, refresh: bool = False):
+        self.directory = directory
+        self.refresh = refresh
+        self.hits = self.misses = self.repairs = 0
+        # Parsing code or library changes invalidate old entries automatically.
+        import openpyxl
+        self.version = hashlib.sha256(Path(__file__).read_bytes()).hexdigest() + ':' + pd.__version__ + ':' + openpyxl.__version__
+
+    @staticmethod
+    def digest(path: Path) -> str:
+        value = hashlib.sha256()
+        with path.open('rb') as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                value.update(chunk)
+        return value.hexdigest()
+
+    def read(self, path: Path, required: Iterable[str], wanted: Iterable[str] | None):
+        required = tuple(required)
+        wanted = None if wanted is None else tuple(wanted)
+        source_hash = self.digest(path)
+        signature = json.dumps([self.version, source_hash, sorted(required), None if wanted is None else sorted(wanted)], ensure_ascii=False)
+        cache_key = hashlib.sha256(signature.encode()).hexdigest()
+        target = self.directory / f'{cache_key}.json.gz'
+        if not self.refresh:
+            try:
+                with gzip.open(target, 'rt', encoding='utf-8') as stream:
+                    envelope = json.load(stream)
+                payload = envelope['payload']
+                if envelope['key'] != cache_key or hashlib.sha256(payload.encode()).hexdigest() != envelope['sha256']:
+                    raise ValueError('checksum mismatch')
+                saved = json.loads(payload)
+                columns, rows, index, sheet = saved['columns'], saved['data'], saved['index'], saved['sheet']
+                dtypes = saved['dtypes']
+                if (not isinstance(sheet, str) or not isinstance(columns, list) or not all(isinstance(c, str) for c in columns)
+                    or not isinstance(dtypes, list) or len(dtypes) != len(columns) or not all(d in {'object', 'str', 'string'} for d in dtypes)
+                    or not isinstance(rows, list) or not isinstance(index, list) or len(rows) != len(index)
+                    or not all(type(i) is int for i in index)
+                    or not all(isinstance(row, list) and len(row) == len(columns) and all(v is None or isinstance(v, str) for v in row) for row in rows)
+                    or not set(required).issubset(columns)):
+                    raise ValueError('invalid cached table')
+                frame = pd.concat([pd.Series([float('nan') if row[i] is None else row[i] for row in rows], index=index, dtype=dtypes[i]) for i in range(len(columns))], axis=1)
+                frame.columns = columns
+                if self.digest(path) != source_hash:
+                    raise RuntimeError(f'读取期间源文件发生变化：{path.name}，请重新运行。')
+                self.hits += 1
+                return frame, sheet
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, KeyError, TypeError, EOFError):
+                self.repairs += 1
+                print(f'Excel 缓存失效，重新读取：{path.name}', flush=True)
+        self.misses += 1
+        frame, sheet = _read_matching_sheet_uncached(path, required, wanted)
+        if self.digest(path) != source_hash:
+            raise RuntimeError(f'读取期间源文件发生变化：{path.name}，请重新运行。')
+        # Excel is read with dtype=str. Persist nulls without changing literal
+        # text, leading zeros, column order, or original source-row indices.
+        payload = json.dumps({'columns': list(frame.columns), 'dtypes': [str(d) for d in frame.dtypes], 'index': [int(i) for i in frame.index],
+            'data': frame.astype(object).where(frame.notna(), None).values.tolist(), 'sheet': sheet}, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+        content = json.dumps({'key': cache_key, 'payload': payload,
+            'sha256': hashlib.sha256(payload.encode()).hexdigest()}, ensure_ascii=False)
+        temporary = None
+        try:
+            self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd, temporary = tempfile.mkstemp(prefix='.excel-', dir=self.directory)
+            os.close(fd)
+            with gzip.open(temporary, 'wt', encoding='utf-8') as stream:
+                stream.write(content)
+            os.replace(temporary, target)
+        except OSError as error:
+            print(f'Excel 缓存未写入，使用本次原始读取结果：{type(error).__name__}', flush=True)
+        finally:
+            if temporary is not None:
+                Path(temporary).unlink(missing_ok=True)
+        return frame, sheet
+
+
+EXCEL_CACHE: ExcelReadCache | None = None
+
+
+def read_matching_sheet(path: Path, required: Iterable[str], wanted: Iterable[str] | None = None) -> tuple[pd.DataFrame, str]:
+    if EXCEL_CACHE is None:
+        return _read_matching_sheet_uncached(path, required, wanted)
+    return EXCEL_CACHE.read(path, required, wanted)
 
 
 def choose(frame: pd.DataFrame, *names: str, required: bool = True) -> pd.Series:
@@ -643,18 +736,32 @@ def main() -> int:
     parser.add_argument("--config", type=Path, default=None)
     parser.add_argument("--output-dir", type=Path, default=script_dir / "outputs" / "history")
     parser.add_argument("--fx-cache", type=Path, default=script_dir / "cache" / "fred_usd_hkd_daily.csv")
+    parser.add_argument('--calculation-mode', choices=('fast', 'full'), default='fast', help='fast 复用未变 Excel 的解析；full 重新解析全部 Excel。两者均完整计算归属和去重。')
+    parser.add_argument('--excel-cache', type=Path, default=script_dir / 'cache/excel', help='本机解析缓存，不含最终指标。')
     args = parser.parse_args()
+    global EXCEL_CACHE
+    EXCEL_CACHE = ExcelReadCache(args.excel_cache.resolve(), refresh=args.calculation_mode == 'full')
+    started = time.monotonic()
+    print('UPB 模式：' + ('日常快速更新（只解析新增/变化文件，完整汇总）' if args.calculation_mode == 'fast' else '历史完整重算（重新解析全部文件并刷新缓存）'), flush=True)
     root = args.input_dir.resolve()
     config_path = args.config or configuration_file(root)
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
     try:
+        phase = time.monotonic()
         mapping, targets, allowed_bds = load_configuration(config_path)
+        print(f"关系与目标读取：{time.monotonic()-phase:.1f} 秒", flush=True)
+        phase = time.monotonic()
         coverage: list[dict[str, object]] = []
         unmapped: list[dict[str, object]] = []
         cards, card_map, card_conflicts = load_card_data(root, mapping, coverage, unmapped)
+        print(f"开卡与映射处理：{time.monotonic()-phase:.1f} 秒", flush=True)
+        phase = time.monotonic()
         recharges, recharge_detail = load_recharges(root, mapping, coverage, unmapped)
+        print(f"充值处理：{time.monotonic()-phase:.1f} 秒", flush=True)
+        phase = time.monotonic()
         transactions, transaction_detail, fx_used = load_transactions(root, mapping, card_map, args.fx_cache.resolve(), coverage, unmapped)
+        print(f"消费与汇率处理：{time.monotonic()-phase:.1f} 秒", flush=True)
         daily = combine_metrics(cards, recharges, transactions)
         # The newest export can contain a midnight boundary row for only one
         # channel. Publish through the latest date shared by all present
@@ -699,6 +806,8 @@ def main() -> int:
             json.dumps(dashboard_payload(daily, targets), ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
         )
         summary = {
+            "calculation_mode": args.calculation_mode, "excel_cache": {"hits": EXCEL_CACHE.hits, "parsed": EXCEL_CACHE.misses, "repaired": EXCEL_CACHE.repairs},
+            "duration_seconds": round(time.monotonic()-started, 2),
             "input_dir": str(root), "configuration": str(config_path), "public_bds": allowed_bds,
             "daily_rows": len(daily), "card_identifiers": len(card_map), "recharge_orders": len(recharge_detail),
             "transactions": len(transaction_detail), "unmapped_groups": len(aggregate_unmapped(unmapped)),
@@ -707,6 +816,7 @@ def main() -> int:
             "latest_channel_dates": {name: value.strftime("%Y-%m-%d") for name, value in channel_ends.items()},
         }
         (output / "run_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"Excel 缓存：命中 {EXCEL_CACHE.hits}，重新解析 {EXCEL_CACHE.misses}，修复 {EXCEL_CACHE.repairs}；总用时 {time.monotonic()-started:.1f} 秒。", flush=True)
         print(f"UPB 计算完成：{len(daily)} 行每日数据，覆盖 {daily.date.min()} 至 {daily.date.max()}。")
         print(f"充值订单 {len(recharge_detail)} 条；消费流水 {len(transaction_detail)} 条；卡片映射 {len(card_map)} 个。")
         print(f"结果目录：{output}")

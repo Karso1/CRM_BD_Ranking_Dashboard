@@ -95,20 +95,22 @@ export async function GET(request: Request) {
     if (platform) sourceRequestUrl.searchParams.set("platform", platform);
     const cacheKey = new Request(sourceRequestUrl.toString(), { method: "GET" });
     if (!forceRefresh && !snapshotStore) {
-      const cached = await cache.match(cacheKey);
-      if (cached) {
-        const payload = await cached.json() as { environment?: string; error?: string };
-        if (payload.error) {
-          await cache.delete(cacheKey);
-        } else if (payload.environment === deploymentEnvironment) {
-          const checkedAt = Number(cached.headers.get("X-Validated-At") || 0);
-          const fresh = Date.now() - checkedAt < 60_000;
-          if (cacheOnly || fresh) {
-            refreshNeeded = !fresh;
-            return payload;
+      try {
+        const cached = await cache.match(cacheKey);
+        if (cached) {
+          const payload = await cached.json() as { environment?: string; error?: string };
+          if (payload.error) {
+            await cache.delete(cacheKey);
+          } else if (payload.environment === deploymentEnvironment) {
+            const checkedAt = Number(cached.headers.get("X-Validated-At") || 0);
+            const fresh = Date.now() - checkedAt < 60_000;
+            if (cacheOnly || fresh) {
+              refreshNeeded = !fresh;
+              return payload;
+            }
           }
         }
-      }
+      } catch { /* A broken optional cache must not prevent a live read. */ }
     }
     // Interactive startup probes never wait for a cold Google Apps Script read.
     // The browser keeps its last successful data and performs a live read separately.
@@ -126,9 +128,11 @@ export async function GET(request: Request) {
         // Keep the last successful response for quick display for up to a day.
         // Live reads revalidate after 60 seconds; pipeline refresh always bypasses.
         if (!snapshotStore) {
-          await cache.put(cacheKey, Response.json(payload, {
-            headers: { "Cache-Control": "public, max-age=86400", "X-Validated-At": String(Date.now()) },
-          }));
+          try {
+            await cache.put(cacheKey, Response.json(payload, {
+              headers: { "Cache-Control": "public, max-age=86400", "X-Validated-At": String(Date.now()) },
+            }));
+          } catch { /* The verified source response is still usable without caching. */ }
         }
         return payload;
       } catch {
@@ -156,10 +160,18 @@ export async function GET(request: Request) {
   // Older verification clients send GET: retain the last published contacts.
   // An explicit empty array from a new client intentionally clears contacts.
   if (profiles === undefined && snapshotStore && snapshotKey) {
-    const previous: unknown = await snapshotStore.get(snapshotKey, { type: "json" });
-    if (isRecord(previous) && previous.environment === deploymentEnvironment && isRecord(previous[platform!])) {
-      const previousPlatform = previous[platform!] as Record<string, unknown>;
-      if (Array.isArray(previousPlatform.profiles)) profiles = previousPlatform.profiles;
+    try {
+      const previous: unknown = await snapshotStore.get(snapshotKey, { type: "json" });
+      if (isRecord(previous) && previous.environment === deploymentEnvironment && isRecord(previous[platform!])) {
+        const previousPlatform = previous[platform!] as Record<string, unknown>;
+        if (Array.isArray(previousPlatform.profiles)) profiles = previousPlatform.profiles;
+      }
+    } catch {
+      // A visitor can still view fresh metrics. A legacy publication must stop:
+      // replacing an unreadable snapshot could silently erase its contacts.
+      if (forceRefresh) return Response.json({ error: "Unable to preserve published agent profiles. Please retry." }, {
+        status: 503, headers: { "Cache-Control": "no-store" },
+      });
     }
   }
   const business = sourcePayload?.business?.periods?.length ? { ...sourcePayload.business, ...(platform === "business" && profiles !== undefined ? { profiles } : {}) } : undefined;
@@ -184,11 +196,17 @@ export async function GET(request: Request) {
         status: 502, headers: { "Cache-Control": "no-store" },
       });
     }
-    await snapshotStore.put(snapshotKey, JSON.stringify({
-      environment: deploymentEnvironment,
-      updatedAt: dashboard.updatedAt,
-      [platform!]: published,
-    }));
+    try {
+      await snapshotStore.put(snapshotKey, JSON.stringify({
+        environment: deploymentEnvironment,
+        updatedAt: dashboard.updatedAt,
+        [platform!]: published,
+      }));
+    } catch {
+      return Response.json({ error: "Dashboard publication could not be confirmed. Please retry." }, {
+        status: 503, headers: { "Cache-Control": "no-store" },
+      });
+    }
   }
 
   if (!dashboard.business && !dashboard.wallet) {

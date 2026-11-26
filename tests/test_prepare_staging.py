@@ -1,4 +1,4 @@
-"""Offline safety checks for public real-data staging preparation."""
+"""Offline safety checks for real-data staging preparation."""
 import importlib.util
 from pathlib import Path
 import unittest
@@ -13,9 +13,9 @@ SPEC.loader.exec_module(prepare_staging)
 
 
 class PrepareStagingTests(unittest.TestCase):
-    def test_public_real_data_requires_explicit_ack_before_copying(self):
+    def test_real_data_requires_explicit_ack_before_copying(self):
         with patch.object(prepare_staging, "mirror_directory") as mirror:
-            with self.assertRaisesRegex(RuntimeError, "公开访问"):
+            with self.assertRaisesRegex(RuntimeError, "真实业务汇总数据"):
                 prepare_staging.prepare("upb")
         mirror.assert_not_called()
 

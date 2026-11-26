@@ -1,4 +1,6 @@
 import sys
+import io
+from contextlib import nullcontext
 from pathlib import Path
 import tempfile
 import unittest
@@ -34,6 +36,97 @@ class PipelineTests(unittest.TestCase):
                     for execution in (staging, production):
                         command = execution["calculate"]
                         self.assertEqual(command[command.index("--config") + 1], str(workspace / "tools/upw-daily-pipeline/config.json"))
+
+    def test_recovery_plan_does_not_require_raw_mapping(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            with patch.object(pipeline, "upb_mapping_file", side_effect=PermissionError("raw data unavailable")) as mapping:
+                execution = pipeline.plan("upb", "production", workspace, resolve_inputs=False)
+                self.assertIsNone(execution["calculate"])
+                self.assertIn("--daily", execution["sync"])
+                mapping.assert_not_called()
+                with self.assertRaises(PermissionError):
+                    pipeline.plan("upb", "staging", workspace)
+
+    def test_corrupt_or_missing_receipt_gives_recovery_instruction(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            with patch.object(pipeline, "plan", return_value={"output": output}):
+                for value in (None, "{", "[]"):
+                    if value is not None:
+                        (output / "last_success.json").write_text(value)
+                    with self.assertRaisesRegex(ValueError, "测试程序"):
+                        pipeline.validated_staging("upb")
+
+    def run_fixture(self, directory, mode="run", fail_sync=False, change_during_sync=False):
+        output = directory / "output"
+        output.mkdir(exist_ok=True)
+        (output / "business_daily_metrics.csv").write_text("date,bd,consumption\n2026-11-08,UPay,10\n2026-11-09,UPay,20\n")
+        (output / "business_monthly_targets.csv").write_text("month,bd,target\n2026-11,UPay,100\n")
+        (output / "agent_profiles.json").write_text('[{"name":"Example"}]')
+        settings = directory / "settings.json"
+        settings.write_text("{}")
+        execution = {"output": output, "settings": settings, "mapping": directory / "mapping.xlsx",
+            "calculate": ["calculate"], "sync": ["sync"]}
+        def execute(command, _label, _log):
+            if command[0] == "sync":
+                if fail_sync:
+                    raise RuntimeError("simulated uncertain upload")
+                if change_during_sync:
+                    (output / "business_daily_metrics.csv").write_text("date,bd,consumption\n2026-11-09,UPay,999\n")
+        with patch.object(pipeline, "OPERATIONS", directory), patch.object(pipeline, "plan", return_value=execution), \
+                patch.object(pipeline, "environment_lock", return_value=nullcontext()), \
+                patch.object(pipeline, "code_version", return_value="fixture-code"), \
+                patch.object(pipeline, "prepare"), patch.object(pipeline, "export_profiles"), \
+                patch.object(pipeline, "execute", side_effect=execute), \
+                patch.object(sys, "argv", ["pipeline", "upb", "staging", "--mode", mode]), \
+                patch("sys.stdout", new_callable=io.StringIO), patch("sys.stderr", new_callable=io.StringIO):
+            result = pipeline.main()
+        return result, output
+
+    def test_success_receipt_has_actual_data_date_and_no_pending_marker(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            result, output = self.run_fixture(Path(temporary))
+            self.assertEqual(result, 0)
+            receipt = json.loads((output / "last_success.json").read_text())
+            self.assertEqual(receipt["data_through"], "2026-11-09")
+            self.assertEqual(receipt["row_count"], 2)
+            self.assertIn("completed_at", receipt)
+            self.assertFalse((output / "pending_sync.json").exists())
+
+    def test_uncertain_upload_retains_pending_then_verify_recovers_it(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            result, output = self.run_fixture(directory, fail_sync=True)
+            self.assertEqual(result, 1)
+            self.assertTrue((output / "pending_sync.json").exists())
+            self.assertFalse((output / "last_success.json").exists())
+            result, output = self.run_fixture(directory, mode="verify")
+            self.assertEqual(result, 0)
+            receipt = json.loads((output / "last_success.json").read_text())
+            self.assertEqual(receipt["mode"], "run")
+            self.assertEqual(receipt["status"], "verified")
+            self.assertIn("recovered_at", receipt)
+            self.assertFalse((output / "pending_sync.json").exists())
+
+    def test_output_changed_during_sync_cannot_be_certified(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            result, output = self.run_fixture(Path(temporary), change_during_sync=True)
+            self.assertEqual(result, 1)
+            self.assertFalse((output / "last_success.json").exists())
+            pending = json.loads((output / "pending_sync.json").read_text())
+            self.assertNotEqual(pending["outputs"], pipeline.output_hashes(output))
+
+    def test_calculation_mode_is_forwarded_to_upb_builder(self):
+        for platform,choice in [('upb','fast'),('upb','full'),('upw','fast'),('upw','full')]:
+            with tempfile.TemporaryDirectory() as temporary:
+                directory=Path(temporary)
+                output=directory/'output'; output.mkdir()
+                settings=directory/'settings.json'; settings.write_text('{}')
+                execution={'output':output,'settings':settings,'mapping':directory/'mapping.xlsx','calculate':['calculate'],'sync':['sync']}
+                with patch.object(pipeline,'OPERATIONS',directory), patch.object(pipeline,'plan',return_value=execution), patch.object(pipeline,'environment_lock',return_value=nullcontext()), patch.object(pipeline,'prepare'), patch.object(pipeline,'export_profiles'), patch.object(pipeline,'data_summary',return_value={'data_through':'2026-11-10','row_count':1}), patch.object(pipeline,'execute') as execute, patch.object(sys,'argv',['pipeline',platform,'staging','--mode','calculate',f'--{platform}-calculation',choice]), patch('sys.stdout',new_callable=io.StringIO):
+                    self.assertEqual(pipeline.main(),0)
+                    self.assertEqual(execute.call_args.args[0],['calculate','--calculation-mode',choice])
 
     def test_lock_serializes_platforms_and_releases_after_failure(self):
         with tempfile.TemporaryDirectory() as temporary:

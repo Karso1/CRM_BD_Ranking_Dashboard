@@ -23,6 +23,9 @@ import pandas as pd
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools/upw-daily-pipeline"))
+import wallet_data_layout as layout
+
 DATA = ROOT / "tools/daily-operations/03-原始数据/UPW每日数据/total data"
 STATE = Path(__file__).resolve().parent / ".local"
 COVERAGE = Path(__file__).resolve().parent / "UPW-已导入日期.json"
@@ -83,18 +86,23 @@ def validate_cards(path: Path, expected: int) -> int:
     return len(frame)
 
 
-def validate_transactions(path: Path, day: date, expected: int) -> int:
+def validate_transactions(path: Path, day: date, expected: int, seen_orders: set[str] | None = None) -> int:
     frame = table(path)
     require(frame, TRANSACTION_COLUMNS, path.name)
     if len(frame) != expected:
         raise ValueError(f"交易导出行数不符：页面 {expected}，文件 {len(frame)}")
-    if frame["订单编号"].eq("").any() or frame["订单编号"].duplicated().any():
+    orders = frame["订单编号"].astype(str).str.strip()
+    if orders.eq("").any() or orders.duplicated().any():
         raise ValueError("交易文件有空白或重复订单编号")
     if not frame["状态"].eq("已完成").all():
         raise ValueError("交易文件混入非已完成记录")
     parsed = dates(frame, "交易提交时间")
     if parsed.isna().any() or not parsed.dt.date.eq(day).all():
         raise ValueError(f"交易文件不是完整的 {day} 单日数据")
+    if seen_orders is not None:
+        if seen_orders.intersection(orders):
+            raise ValueError(f"{day} 的交易分段包含重复订单编号，可能重复导出了同一段；请重新导出")
+        seen_orders.update(orders)
     return len(frame)
 
 
@@ -103,7 +111,8 @@ def validate_relationships(path: Path, expected: int) -> pd.DataFrame:
     require(frame, RELATIONSHIP_COLUMNS, path.name)
     if len(frame) != expected or expected == 0:
         raise ValueError(f"关系导出行数不符：页面 {expected}，文件 {len(frame)}")
-    if frame["用户UID"].eq("").any() or frame["用户UID"].duplicated().any():
+    uids = frame["用户UID"].astype(str).str.strip()
+    if uids.eq("").any() or uids.duplicated().any():
         raise ValueError("关系文件有空白或重复用户 UID")
     parsed = dates(frame, "注册时间")
     if parsed.isna().any() or not parsed.is_monotonic_decreasing:
@@ -112,15 +121,17 @@ def validate_relationships(path: Path, expected: int) -> pd.DataFrame:
 
 
 def current_relationships(data: Path) -> tuple[dict[str, dict[str, str]], pd.Timestamp]:
-    baseline_files = sorted(path for path in data.iterdir() if path.name.startswith("代理关系查询-") and path.suffix.lower() in {".csv", ".xlsx"})
+    baseline_files = sorted(layout.relationship_files(data))
     if len(baseline_files) != 1:
         raise ValueError("代理关系历史底表必须恰好有一份")
     baseline = table(baseline_files[0])
     require(baseline, RELATIONSHIP_COLUMNS, baseline_files[0].name)
     current: dict[str, dict[str, str]] = {}
     for row in baseline.loc[:, list(RELATIONSHIP_FIELDS)].to_dict("records"):
-        current[str(row["用户UID"]).strip()] = {key: str(row[key]).strip() for key in RELATIONSHIP_FIELDS}
-    changes = data / "代理关系增量.jsonl"
+        uid = str(row["用户UID"]).strip()
+        if uid:
+            current[uid] = {key: str(row[key]).strip() for key in RELATIONSHIP_FIELDS}
+    changes = layout.relationship_updates(data)
     if changes.exists():
         with changes.open(encoding="utf-8") as stream:
             for number, line in enumerate(stream, 1):
@@ -129,7 +140,9 @@ def current_relationships(data: Path) -> tuple[dict[str, dict[str, str]], pd.Tim
                 row = json.loads(line)
                 if not isinstance(row, dict) or not RELATIONSHIP_COLUMNS.issubset(row):
                     raise ValueError(f"代理关系增量第 {number} 行无效")
-                current[str(row["用户UID"]).strip()] = {key: str(row[key]).strip() for key in RELATIONSHIP_FIELDS}
+                uid = str(row["用户UID"]).strip()
+                if uid:
+                    current[uid] = {key: str(row[key]).strip() for key in RELATIONSHIP_FIELDS}
     maximum = pd.to_datetime([row["注册时间"] for row in current.values()], errors="coerce").max()
     if pd.isna(maximum):
         raise ValueError("代理关系历史底表没有有效注册时间")
@@ -138,7 +151,7 @@ def current_relationships(data: Path) -> tuple[dict[str, dict[str, str]], pd.Tim
 
 def covered_transaction_days(data: Path) -> set[date]:
     covered: set[date] = set()
-    for path in data.iterdir():
+    for path in layout.transaction_candidates(data):
         if path.suffix.lower() not in {".csv", ".xlsx"} or "用户卡片" in path.name or "代理关系" in path.name:
             continue
         try:
@@ -312,10 +325,11 @@ def get_transactions(page, batch: Path, day: date) -> list[Path]:
     page.get_by_role("button", name="查询", exact=True).last.click()
     count = wait_count_change(page, previous)
     parts: list[Path] = []
+    seen_orders: set[str] = set()
     for index in range((count + SEGMENT - 1) // SEGMENT):
         target = batch / f"transactions-{day}-part{index + 1:02d}.csv"
         expected = export_segment(page, count, index, target)
-        validate_transactions(target, day, expected)
+        validate_transactions(target, day, expected, seen_orders)
         parts.append(target)
     if count and sum(len(table(path)) for path in parts) != count:
         raise ValueError(f"{day} 交易分段合计与页面不一致")
@@ -343,13 +357,14 @@ def get_relationship_updates(page, batch: Path, data: Path, cutoff: date) -> tup
         for row in frame.loc[:, list(RELATIONSHIP_FIELDS)].to_dict("records"):
             uid = str(row["用户UID"]).strip()
             collected[uid] = {key: str(row[key]).strip() for key in RELATIONSHIP_FIELDS}
-        if oldest <= known_max and any(uid in known for uid in frame["用户UID"].astype(str)):
+        if (oldest <= known_max and any(uid in known for uid in frame["用户UID"].astype(str))
+                and len(set(collected) - set(known)) >= total - len(known)):
             break
     else:
         raise ValueError("关系导出未能与历史数据重叠，停止更新以防漏人")
-    if len(collected) < total - len(known):
-        raise ValueError("已下载关系条数不足以覆盖后台新增数量")
-    updates = data / "代理关系增量.jsonl"
+    if len(set(collected) - set(known)) < total - len(known):
+        raise ValueError("已下载的新用户 UID 数不足以覆盖后台新增数量，请增加代理关系导出段数")
+    updates = layout.relationship_updates(data)
     original: dict[str, dict[str, str]] = {}
     if updates.exists():
         with updates.open(encoding="utf-8") as stream:
@@ -378,11 +393,11 @@ def publish(batch: Path, data: Path, state: Path, cards: Path, relations: Path,
     """Install only after every export has passed checks; keep recoverable originals."""
     backup = state / "backups" / datetime.now().strftime("%Y%m%d-%H%M%S")
     backup.mkdir(parents=True, exist_ok=False)
-    old_cards = [path for path in data.iterdir() if "用户卡片" in path.name and path.suffix.lower() in {".csv", ".xlsx"}]
+    old_cards = layout.cards_files(data)
     if len(old_cards) != 1:
         raise ValueError("用户卡片旧快照必须恰好有一份；未改动原始数据")
-    old_rel = data / "代理关系增量.jsonl"
-    new_cards = data / "金融卡三方 - 用户卡片最新.csv"
+    old_rel = layout.relationship_updates(data)
+    new_cards = layout.new_cards(data)
     installed: list[Path] = []
     removed: list[tuple[Path, Path]] = []
     try:
@@ -396,7 +411,8 @@ def publish(batch: Path, data: Path, state: Path, cards: Path, relations: Path,
         installed.append(old_rel)
         for day, parts in transactions.items():
             for index, path in enumerate(parts, 1):
-                destination = data / f"三方金融卡-交易记录-{day}-part{index:02d}.csv"
+                destination = layout.transaction_destination(data, day, index)
+                destination.parent.mkdir(parents=True, exist_ok=True)
                 if destination.exists():
                     raise ValueError(f"目标已存在：{destination.name}，未覆盖")
                 os.replace(path, destination)

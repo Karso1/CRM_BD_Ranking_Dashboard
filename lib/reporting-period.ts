@@ -14,6 +14,11 @@ export function reportingEnd(period:{start:string;end:string;daily?:{date:string
  return dates.at(-1)??(period.end<today?period.end:today);
 }
 
+/** Date-only reports count calendar days, independent of the viewer's DST zone. */
+export function reportingDayCount(from:string,to:string):number {
+ return Math.max(0,Math.floor((Date.parse(`${to}T00:00:00Z`)-Date.parse(`${from}T00:00:00Z`))/86400000)+1);
+}
+
 /** MTD compares actuals with the full monthly goal; ranges prorate by calendar days. */
 export function periodTargetWeight(month:string,from:string,to:string,mode:'mtd'|'range'):number {
  const [year,number]=month.split('-').map(Number);
@@ -22,4 +27,10 @@ export function periodTargetWeight(month:string,from:string,to:string,mode:'mtd'
  const start=from>first?from:first,end=to<last?to:last;
  if(start>end)return 0;
  return mode==='mtd'?1:((Date.parse(`${end}T00:00:00Z`)-Date.parse(`${start}T00:00:00Z`))/86400000+1)/days;
+}
+
+/** All-history opens at the supported reporting baseline; old dates stay selectable. */
+export function defaultHistoryStart(first:string,last:string):string {
+ const baseline='2026-01-01';
+ return first<baseline&&last>=baseline?baseline:first;
 }

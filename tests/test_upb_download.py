@@ -189,6 +189,41 @@ class BatchTests(unittest.TestCase):
                 self.assertEqual(Path(record['path']).read_bytes(), key.encode())
                 self.assertEqual(record['sha256'], MODULE.digest(Path(record['path'])))
 
+    def test_receipt_failure_rolls_back_daily_files_and_allows_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            batch, data, records = self.setup_batch(root)
+            day = date(2026, 10, 15)
+            manifest = root / f'{day}.json'
+            replace = MODULE.os.replace
+
+            def fail_receipt(source, target):
+                if target == manifest:
+                    raise OSError('simulated receipt failure')
+                return replace(source, target)
+
+            with patch.object(MODULE.os, 'replace', side_effect=fail_receipt):
+                with self.assertRaisesRegex(OSError, 'receipt failure'):
+                    MODULE.commit_batch(batch, day, records, data, root)
+            self.assertFalse(manifest.exists())
+            self.assertFalse(manifest.with_suffix('.pending').exists())
+            self.assertEqual(list(data.rglob('*.xlsx')), [])
+            self.assertEqual(len(list(batch.glob('*.xlsx'))), 5)
+            MODULE.commit_batch(batch, day, records, data, root)
+            self.assertTrue(MODULE.completed_batch(day, root))
+
+    def test_existing_receipt_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            batch, data, records = self.setup_batch(root)
+            day = date(2026, 10, 15)
+            manifest = root / f'{day}.json'
+            manifest.write_text('existing receipt')
+            with self.assertRaisesRegex(RuntimeError, '完成记录已存在'):
+                MODULE.commit_batch(batch, day, records, data, root)
+            self.assertEqual(manifest.read_text(), 'existing receipt')
+            self.assertEqual(list(data.rglob('*.xlsx')), [])
+
     def test_repair_keeps_backup_and_only_replaces_channels(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

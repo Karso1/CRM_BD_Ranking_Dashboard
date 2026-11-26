@@ -64,6 +64,38 @@ class UpwDownloadTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "未覆盖的交易日期"):
                 upw_import.prepare(manifest, data, batch)
 
+            # Counting old overlap rows must not conceal a missing new UID.
+            manifest["transactions"] = [{"date": str(as_of), "count": 1,
+                                         "segments": [{"path": str(transaction), "count": 1}]}]
+            manifest["relationships"] = {"total": 3, "segments": [{"path": str(relation), "count": 2}]}
+            with patch.object(download, "SEGMENT", 2):
+                with self.assertRaisesRegex(ValueError, "未完整覆盖新记录"):
+                    upw_import.prepare(manifest, data, batch)
+
+            # Each segment can be valid on its own while repeating the same
+            # transaction. The full day's validation must reject that export.
+            manifest["relationships"] = {"total": 2, "segments": [{"path": str(relation), "count": 2}]}
+            manifest["transactions"] = [{"date": str(as_of), "count": 2,
+                                         "segments": [{"path": str(transaction), "count": 1},
+                                                      {"path": str(transaction), "count": 1}]}]
+            pd.DataFrame([{"用户UID": "1", "总代UID": "1", "上一级UID": "0",
+                           "注册时间": f"{old_day} 10:00:00"}]).to_csv(relation, index=False)
+            manifest["relationships"] = {"total": 1, "segments": [{"path": str(relation), "count": 1}]}
+            with patch.object(download, "SEGMENT", 1):
+                with self.assertRaisesRegex(ValueError, "分段包含重复订单编号"):
+                    upw_import.prepare(manifest, data, batch)
+
+    def test_relationship_population_does_not_count_blank_export_placeholder_rows(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data=Path(folder)
+            pd.DataFrame([{'用户UID':'1','总代UID':'1','上一级UID':'0','注册时间':'2026-09-15 10:00:00'},
+                          {'用户UID':'','总代UID':'','上一级UID':'','注册时间':''},
+                          {'用户UID':'','总代UID':'','上一级UID':'','注册时间':''}]).to_csv(data/'代理关系查询-历史.csv',index=False)
+            (data/'代理关系增量.jsonl').write_text(json.dumps({'用户UID':'','总代UID':'','上一级UID':'','注册时间':''})+'\n')
+            known,latest=download.current_relationships(data)
+            self.assertEqual(set(known),{'1'})
+            self.assertEqual(str(latest),'2026-09-15 10:00:00')
+
     def test_transaction_validation_rejects_wrong_day_and_status(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "transactions.csv"

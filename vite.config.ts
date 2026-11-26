@@ -29,12 +29,29 @@ const localBindingConfig = {
   ...({
     assets: { binding: "ASSETS", run_worker_first: true },
     secrets: { required: ["DASHBOARD_USERNAME", "DASHBOARD_PASSWORD", "DASHBOARD_SESSION_SECRET",
-      "DASHBOARD_BD_ACCOUNTS", "DASHBOARD_ADDITIONAL_ADMINS"] },
+      "DASHBOARD_BD_ACCOUNTS", "DASHBOARD_ADDITIONAL_ADMINS",
+      ...(deploymentEnv === "staging" ? ["STAGING_PRIMARY_DEVICE_RECOVERY_PUBLIC_KEY"] : ["PRODUCTION_PRIMARY_DEVICE_RECOVERY_PUBLIC_KEY"])] },
   }),
   ratelimits: [{
     name: "LOGIN_RATE_LIMITER", namespace_id: deploymentEnv === "staging" ? "2026092801" : "2026092901",
     simple: { limit: 10, period: 60 as const },
   }],
+  vars: { SECURITY_ENVIRONMENT: deploymentEnv },
+  ...{
+    durable_objects: { bindings: [
+      { name: "SECURITY_ACCOUNTS_V2", class_name: "UPaySecurityAccountV2" },
+      { name: "SECURITY_DIRECTORY_V2", class_name: "UPayAccountDirectoryV2" },
+    ] },
+    migrations: deploymentEnv === "staging" ? [
+      { tag: "staging-security-v1", new_sqlite_classes: ["UPaySecurityAccount", "UPayAccountDirectory"] },
+      // Approved staging reset. This migration runs once and touches only authentication storage.
+      {
+        tag: "staging-security-v2",
+        new_sqlite_classes: ["UPaySecurityAccountV2", "UPayAccountDirectoryV2"],
+      },
+      { tag: "staging-security-v2-reset", deleted_classes: ["UPaySecurityAccount", "UPayAccountDirectory"] },
+    ] : [{tag:"production-security-v1",new_sqlite_classes:["UPaySecurityAccountV2","UPayAccountDirectoryV2"]}],
+  },
   d1_databases: d1
     ? [
         {

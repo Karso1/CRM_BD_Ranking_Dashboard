@@ -6,12 +6,12 @@ import {createHash,timingSafeEqual} from 'node:crypto';
 import {test} from 'node:test';
 const source=ts.transpileModule(fs.readFileSync(new URL('../app/api/dashboard/route.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
 const payload={environment:'staging',wallet:{periods:[{end:'2026-09-26'}]}};
-function harness(cached, snapshots, deployment='staging',sourcePayload=payload){
+function harness(cached, snapshots, deployment='staging',sourcePayload=payload,cacheOverrides={}){
  let fetches=0,stored;
  const exports={};
  const env={WALLET_SOURCE_URL:'https://example.test/source?key=valid',...(snapshots?{DASHBOARD_SNAPSHOTS:snapshots}:{})};
  const context=vm.createContext({exports,require:name=>name==='cloudflare:workers'?{env}:{createHash,timingSafeEqual},process:{env:{NEXT_PUBLIC_DEPLOYMENT_ENV:deployment}},URL,Request,Response,AbortSignal,Date,TextDecoder,Uint8Array,
-  caches:{default:{match:async()=>cached?.clone(),delete:async()=>true,put:async(_,value)=>{stored=value}}},
+  caches:{default:{match:async()=>cached?.clone(),delete:async()=>true,put:async(_,value)=>{stored=value},...cacheOverrides}},
   fetch:async()=>{fetches++;return Response.json(sourcePayload)}
  });vm.runInContext(source,context);
  return {read:(query,headers={})=>exports.GET(new Request(`https://example.test/api/dashboard?platform=wallet${query}`,{headers})),publish:(profiles,headers={Authorization:'Bearer valid'})=>exports.POST(new Request('https://example.test/api/dashboard?platform=wallet&refresh=1',{method:'POST',headers,body:JSON.stringify({profiles})})),fetches:()=>fetches,stored:()=>stored};
@@ -25,6 +25,38 @@ test('profile publication is authenticated, preserves blanks, and is returned wi
  assert.equal((await h.publish(profiles,{})).status,401);assert.equal(h.fetches(),0);
  const result=await h.publish(profiles);
  assert.equal(result.status,200);assert.deepEqual((await result.json()).wallet.profiles,profiles);assert.deepEqual(published.wallet.profiles,profiles);
+});
+
+test('a KV outage still allows visitors to read live metrics',async()=>{
+ const h=harness(null,{get:async()=>{throw new Error('temporary KV failure')},put:async()=>assert.fail('visitor must not publish')});
+ assert.equal((await h.read('&cacheOnly=1')).status,204);
+ assert.equal(h.fetches(),0);
+ const response=await h.read('');
+ assert.equal(response.status,200);
+ assert.deepEqual((await response.json()).wallet,payload.wallet);
+});
+
+test('legacy publication cannot erase contacts when previous KV data is unreadable',async()=>{
+ const h=harness(null,{get:async()=>{throw new Error('temporary KV failure')},put:async()=>assert.fail('must preserve previous contacts')});
+ const response=await h.read('&refresh=1',{Authorization:'Bearer valid'});
+ assert.equal(response.status,503);
+ assert.match((await response.json()).error,/preserve/);
+});
+
+test('failed publication returns an explicit retryable error instead of success',async()=>{
+ const h=harness(null,{get:async()=>null,put:async()=>{throw new Error('storage unavailable')}});
+ const response=await h.publish([]);
+ assert.equal(response.status,503);
+ assert.match((await response.json()).error,/could not be confirmed/);
+});
+
+test('corrupt or unavailable source cache does not block a verified live read',async()=>{
+ for(const h of [harness(new Response('broken json')),harness(null,undefined,'staging',payload,{match:async()=>{throw new Error('cache read failed')}}),harness(null,undefined,'staging',payload,{put:async()=>{throw new Error('cache write failed')}})]){
+  const response=await h.read('');
+  assert.equal(response.status,200);
+  assert.deepEqual((await response.json()).wallet,payload.wallet);
+  assert.equal(h.fetches(),1);
+ }
 });
 test('invalid profiles never publish or fetch Google',async()=>{
  const h=harness(null,{get:async()=>null,put:async()=>assert.fail('write')});

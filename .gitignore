@@ -71,3 +71,11 @@ __pycache__/
 *.tsbuildinfo
 # Local site access password, never published or committed.
 *.local.txt
+
+# UPW private parsed input caches
+/tools/upw-daily-pipeline/cache/
+
+# Private download sessions and local CRM backups
+/tools/upb-download/.local/
+/tools/upb-download/.venv/
+/tools/api-client-update/.local/

@@ -1,12 +1,18 @@
 # UPay Wallet 每日运行手册
 
+原始文件现已[按类别与月份整理](UPW_DATA_LAYOUT_CN.md)，后续导入自动归档。
+
+
+当前操作中心：**2** 导入并快速更新测试，**11** 已导入时快速更新，**13** 历史完整重算，核对后 **4** 发布正式。详见[两种计算模式与正确性验证](UPW_CALCULATION_MODES_CN.md)。
+
+
 这份手册只说明日常操作。目标是让你不再需要手动筛选卡种、复制 UID、做 VLOOKUP、SUMIFS 或手工汇总日报。
 
 ## 先理解三个区域
 
 ### 1. `total data`：你每天放新文件的地方
 
-位置：`/Users/admin/Desktop/upay/UPW每日数据/total data`
+位置：`/Users/admin/Desktop/UPay每日数据操作台/02-原始数据/UPW每日数据/total data`
 
 这里放的是从后台下载的**原始文件**，不是以前做完公式后的大表。程序需要识别三类数据：
 
@@ -20,7 +26,7 @@
 
 ### 2. `代理关系及月份目标.xlsx`：归属与目标配置
 
-位置：`/Users/admin/Desktop/upay/UPW每日数据/total data/代理关系及月份目标.xlsx`。这是目前唯一需要你偶尔人工维护的表，不需要每天重复填。
+位置：`/Users/admin/Desktop/UPay每日数据操作台/02-原始数据/UPW每日数据/total data/04-关系与目标/代理关系及月份目标.xlsx`。这是目前唯一需要你偶尔人工维护的表，不需要每天重复填。
 
 当新总代 UID、上一级 UID、BD 或代理商归属更换时，新增或修正这一行。填写其中一种 UID 即可：
 
@@ -32,7 +38,7 @@
 
 ### 3. `upw-daily-pipeline`：程序和结果
 
-位置：`/Users/admin/Desktop/upay/UPW每日数据/upw-daily-pipeline`
+位置：`/Users/admin/Desktop/UPay每日数据操作台/02-原始数据/UPW每日数据/upw-daily-pipeline`
 
 - 日常入口统一使用操作台 `01-测试更新/UPW-测试更新.command`；通过后用 `02-正式发布/UPW-正式发布.command`。此 Desktop 目录只保留正式配置及计算结果，不作为操作台代码来源。
 - `outputs/history/wallet_daily_metrics.csv`：程序生成的每日结果，用来核对；不要手改。

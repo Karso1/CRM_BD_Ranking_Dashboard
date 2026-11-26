@@ -41,7 +41,7 @@ UPW 后台当前只允许使用原有已登录的 Chrome。使用该 Chrome 的�
 在 Terminal 运行：
 
 ```bash
-cd ~/Desktop/upay/UPW每日数据/upw-daily-pipeline
+cd ~/Desktop/UPay每日数据操作台/02-原始数据/UPW每日数据/upw-daily-pipeline
 python3 -m pip install -r requirements.txt
 ```
 

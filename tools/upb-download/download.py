@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 STATE = HERE / '.local'
 DATA = REPO / 'tools/daily-operations/03-原始数据/UPB每日数据'
+BACKEND_BASE_URL = 'https://admin.zfuucr.com:18443'
 SOURCES = {
     'cards': ('开卡', 'cardManage/cardApplyHistory', '申请时间', '开卡', ('订单号', '申请时间', '卡状态', '开卡费')),
     'recharge': ('充值', 'cardChannels/mortgageOrder', '创建时间', '充值数据', ('订单号', '创建时间', '充值金额', '状态')),
@@ -252,7 +253,7 @@ def manual_result_count_after_search(page) -> int:
 
 def prepare_page(page, source: str, start: datetime, end: datetime) -> int | None:
     _, route, _, _, _ = SOURCES[source]
-    page.goto('https://admin.zfuucr.com/#/' + route)
+    page.goto(BACKEND_BASE_URL + '/#/' + route)
     search = page.get_by_role('button', name=re.compile('搜索'))
     for attempt in range(5):
         try:
@@ -268,7 +269,7 @@ def prepare_page(page, source: str, start: datetime, end: datetime) -> int | Non
                 # Route is correct but still loading: give the page another chance.
                 continue
             # The site redirects to its home route while restoring login.
-            page.goto('https://admin.zfuucr.com/#/' + route)
+            page.goto(BACKEND_BASE_URL + '/#/' + route)
     else:
         raise RuntimeError(f'{source} 页面未能打开。')
     page.locator('main').get_by_text(READY_LABELS[source], exact=False).first.wait_for(timeout=30000)
@@ -344,10 +345,10 @@ def ensure_history(page, source: str) -> None:
     if page.get_by_placeholder('请输入登录账号').count():
         print('后台会话已过期。请在 Chrome 窗口重新登录，然后回到此窗口按 Enter。', flush=True)
         input()
-        page.goto('https://admin.zfuucr.com/#/' + route)
+        page.goto(BACKEND_BASE_URL + '/#/' + route)
     history = page.get_by_role('button', name=re.compile('导出历史'))
     if not history.count():
-        page.goto('https://admin.zfuucr.com/#/' + route)
+        page.goto(BACKEND_BASE_URL + '/#/' + route)
         history.wait_for(timeout=30000)
     if not history_open(page):
         history.click()
@@ -518,7 +519,7 @@ def merge_parts(source: str, day: date, parts: list[tuple[Path, int]], destinati
 
 
 def prepare_manual_page(page) -> int:
-    page.goto('https://admin.zfuucr.com/#/' + MANUAL_ROUTE)
+    page.goto(BACKEND_BASE_URL + '/#/' + MANUAL_ROUTE)
     status = page.locator('#form_item_cardState')
     for attempt in range(5):
         try:
@@ -530,7 +531,7 @@ def prepare_manual_page(page) -> int:
                     raise RuntimeError('后台登录未完成。')
                 print('请在自动打开的 Chrome 窗口中登录业务后台；完成后回到此窗口按 Enter。', flush=True)
                 input()
-            page.goto('https://admin.zfuucr.com/#/' + MANUAL_ROUTE)
+            page.goto(BACKEND_BASE_URL + '/#/' + MANUAL_ROUTE)
     else:
         raise RuntimeError('手动开卡页面未能打开。')
     wait_idle(page)
@@ -638,8 +639,12 @@ def replace_manual_snapshot(export: Path, data: Path, state: Path, rows: int, fi
     return target, backup
 
 
-def commit_batch(batch: Path, day: date, records: dict, data: Path) -> None:
-    """Prepare every file before exposing the batch; rollback on any error."""
+def commit_batch(batch: Path, day: date, records: dict, data: Path, state: Path | None = None) -> None:
+    """Install a complete day and its receipt, rolling back both on failure."""
+    manifest = state / f'{day}.json' if state is not None else None
+    pending_manifest = manifest.with_suffix('.pending') if manifest is not None else None
+    if manifest is not None and manifest.exists():
+        raise RuntimeError(f'完成记录已存在，未覆盖：{manifest}')
     planned = []
     for source, record in records.items():
         folder = data / SOURCES[source][3] / '每日自动下载' / day.strftime('%Y-%m')
@@ -659,7 +664,12 @@ def commit_batch(batch: Path, day: date, records: dict, data: Path) -> None:
             installed.append(target)
             record['path'] = str(target)
             record['sha256'] = digest(target)
+        if manifest is not None and pending_manifest is not None:
+            pending_manifest.write_text(json.dumps({'date': str(day), 'files': records}, ensure_ascii=False, indent=2))
+            os.replace(pending_manifest, manifest)
     except BaseException:
+        if pending_manifest is not None:
+            pending_manifest.unlink(missing_ok=True)
         for target in installed:
             target.unlink()  # Only newly created copies; originals stay in batch.
         for staged in staged_files:
@@ -835,8 +845,7 @@ def download_day(day: date, data: Path, state: Path, page, repair: bool = False)
         if repair:
             backup = repair_batch(batch, day, records, data, state)
         else:
-            commit_batch(batch, day, records, data)
-            (state / f'{day}.json').write_text(json.dumps({'date': str(day), 'files': records}, ensure_ascii=False, indent=2))
+            commit_batch(batch, day, records, data, state)
     if repair:
         print(f'{day} 三个渠道原始文件已修复；旧文件备份：{backup}', flush=True)
     else:
@@ -863,6 +872,7 @@ def main() -> int:
     except ValueError as exc:
         parser.error(str(exc))
     data = args.data_dir.resolve(strict=True)
+    print(f'后台地址：{BACKEND_BASE_URL}', flush=True)
     if args.dry_run:
         print(f'日期范围：{days[0]} 至 {days[-1]}（UTC+0），共 {len(days)} 天\n数据目录：{data}')
         for day in days:

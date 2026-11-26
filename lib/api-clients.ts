@@ -28,22 +28,44 @@ export function clientsFromRows(rows:string[][]):ClientRecord[] {
   return validateClients(rows.slice(1).filter(row=>row.some(value=>value.trim())).map(row=>
     Object.fromEntries(headers.map((header,index)=>[header,row[index]??'']))));
 }
-export async function clientResponse(request: Request, store: KVNamespace): Promise<Response> {
-  if (request.method === 'GET') return Response.json(await store.get(CLIENT_KEY, 'json') ?? { records: [], updatedAt: '', source: '' });
+type ClientReadScope = { owner: string } | { bdOnly: true };
+function bdName(value: unknown): string {
+  return typeof value === 'string' ? value.normalize('NFKC').trim().toLowerCase() : '';
+}
+
+export async function clientResponse(request: Request, store: KVNamespace, scope?: ClientReadScope): Promise<Response> {
+  if (request.method === 'GET' || request.method === 'HEAD') {
+    try {
+      const snapshot = await store.get<ClientSnapshot>(CLIENT_KEY, 'json') ?? { records: [], updatedAt: '', source: '' };
+      if (!scope) return Response.json(snapshot);
+      const records = snapshot.records.filter(record => {
+        const owner = bdName(record['Responsible BD']);
+        return owner && owner !== 'upay' && !owner.startsWith('upay · ')
+          && ('bdOnly' in scope || owner === bdName(scope.owner));
+      });
+      return Response.json({records,updatedAt:snapshot.updatedAt,source:''});
+    }
+    catch { return Response.json({error:'Client data is temporarily unavailable. Please refresh to retry.'}, {status:503}); }
+  }
+  if (scope) return new Response('Forbidden', {status:403});
   if (request.method !== 'POST') return new Response('Method not allowed', {status:405});
   if (request.headers.get('Origin') !== new URL(request.url).origin) return new Response('Forbidden', {status:403});
+  let incoming: ClientRecord[], source: string;
   try {
     const reader = request.body?.getReader(); let text = '', size = 0; const decoder = new TextDecoder();
-    if (reader) while (true) { const {value, done} = await reader.read(); if (done) break; size += value.byteLength; if (size > 2_000_000) { await reader.cancel(); return new Response('File too large', {status:413}); } text += decoder.decode(value, {stream:true}); }
+    if (reader) while (true) { const {value, done} = await reader.read(); if (done) break; size += value.byteLength; if (size > 2_000_000) { await reader.cancel(); return Response.json({error:'File too large'}, {status:413}); } text += decoder.decode(value, {stream:true}); }
     text += decoder.decode();
-    const input = JSON.parse(text); const incoming = validateClients(input.records);
+    const input = JSON.parse(text); incoming = validateClients(input?.records);
+    source = String(input.source ?? 'Excel import').slice(0,200);
+  } catch (error) { return Response.json({error: error instanceof Error ? error.message : 'Invalid import'}, {status:400}); }
+  try {
     const previous = await store.get<ClientSnapshot>(CLIENT_KEY, 'json');
     const merged = new Map((previous?.records ?? []).map(row => [row['Request No.'], row]));
     incoming.forEach(row => merged.set(row['Request No.'], row));
-    const snapshot: ClientSnapshot = { records: [...merged.values()], updatedAt: new Date().toISOString(), source: String(input.source ?? 'Excel import').slice(0,200) };
-    if (snapshot.records.length > 5000) throw new Error('Maximum 5000 applications.');
+    const snapshot: ClientSnapshot = { records: [...merged.values()], updatedAt: new Date().toISOString(), source };
+    if (snapshot.records.length > 5000) return Response.json({error:'Maximum 5000 applications.'}, {status:400});
     if (previous) await store.put(`${CLIENT_KEY}:previous`, JSON.stringify(previous));
     await store.put(CLIENT_KEY, JSON.stringify(snapshot));
     return Response.json(snapshot);
-  } catch (error) { return Response.json({error: error instanceof Error ? error.message : 'Import failed'}, {status:400}); }
+  } catch { return Response.json({error:'Import could not be confirmed. Refresh to check the latest data before retrying.'}, {status:503}); }
 }

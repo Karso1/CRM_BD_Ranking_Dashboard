@@ -227,6 +227,27 @@ html[data-theme="light"] :is(th,.client-workspace th){background:#f3f7f8;color:#
 html[data-theme="light"] :is(td,.client-workspace td){color:#35575f;border-color:#e2eaec}
 html[data-theme="light"] tbody tr:hover{background:#f1f8f5}
 html[data-theme="light"] .sort-header:is(:hover,.active){color:#087f61}
+.client-kpis{grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px}
+.client-kpis .client-status-card{width:100%;border:1px solid transparent;border-radius:8px;background:transparent;color:inherit;text-align:left;font:inherit;transition:border-color .15s ease,background .15s ease}
+.client-status-card:hover{background:var(--panel-2);border-color:var(--line)}
+.client-status-card.selected{border-color:var(--mint);background:color-mix(in srgb,var(--mint) 6%,transparent)}
+.client-status-card:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+.client-status-card:disabled{cursor:wait}
+.client-status-card>i{flex:0 0 34px;width:34px;height:34px}
+.client-workspace table{min-width:960px;table-layout:fixed}
+.client-workspace th:first-child{width:24%}
+.client-workspace th:nth-child(2){width:10%}
+.client-workspace th:nth-child(3){width:16%}
+.client-workspace th:nth-child(4){width:12%}
+.client-workspace th:nth-child(5){width:10%}
+.client-workspace th:nth-child(6){width:14%}
+.client-workspace th:last-child{width:14%}
+.client-workspace td{white-space:normal;overflow-wrap:anywhere}
+.client-workspace td:nth-child(6){white-space:nowrap;overflow-wrap:normal}
+.client-workspace .table-scroll{overflow-x:auto}
+.side-nav a.nav-link{text-decoration:none}
+.client-workspace td:last-child{min-width:110px;white-space:normal}
+@media(max-width:600px){.client-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.client-status-card{padding:15px 12px}.client-status-card>i{display:none}}
 html[data-theme="light"] .rank{background:#eaf0f2;color:#4c6870}
 html[data-theme="light"] .rank.top{background:#fff2d4;color:#88631a}
 html[data-theme="light"] .name-cell>i{background:#e4f0f7;color:#236b8c}
@@ -254,3 +275,10 @@ html[data-theme="light"] :is(.client-import p,.client-preview){color:#44656b}
 html[data-theme="light"] :is(.data-warning,.client-error){background:#fff4e5;color:#875313;border-color:#e8c78f}
 html[data-theme="light"] .wallet-sync-notice{background:#e9f7ef;color:#176446;border-color:#b6ddc7}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.spin{animation:none}}
+
+.security-panel-frame {
+  display: block;
+  width: 100%;
+  min-height: 8rem;
+  border: 0;
+}

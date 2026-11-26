@@ -72,10 +72,14 @@ def prepare(manifest: dict, data: Path, batch: Path) -> tuple[Path, Path, dict[d
             collected[uid] = record
         if prior_oldest <= known_max and any(uid in known for uid in frame["用户UID"].astype(str)):
             overlap = True
-            break
-    if not overlap or len(collected) < total - len(known):
-        raise ValueError("代理关系导出未完整覆盖新记录并与历史数据重叠")
-    updates = data / "代理关系增量.jsonl"
+            if len(set(collected) - set(known)) >= total - len(known):
+                break
+    if not overlap or len(set(collected) - set(known)) < total - len(known):
+        shortage = total - len(known) - len(set(collected) - set(known))
+        hint = (f"最新分段已与本地记录重叠，但仍差 {shortage} 个 UID；可能是较早历史底表缺口，需要核对历史导出或更早分段。"
+                if overlap and shortage > 0 else "导出尚未覆盖到已有历史记录，请增加连续导出段数。")
+        raise ValueError(f"代理关系导出未完整覆盖新记录并与历史数据重叠：需覆盖 {total - len(known)} 个新 UID，当前 {len(set(collected) - set(known))} 个。{hint}不要重复导入同一段。")
+    updates = core.layout.relationship_updates(data)
     overlay: dict[str, dict[str, str]] = {}
     if updates.exists():
         with updates.open(encoding="utf-8") as stream:
@@ -111,13 +115,14 @@ def prepare(manifest: dict, data: Path, batch: Path) -> tuple[Path, Path, dict[d
         if count == 0 or len(parts) != (count + core.SEGMENT - 1) // core.SEGMENT:
             raise ValueError(f"{day} 的交易分段数与后台条数不符")
         saved = []
+        seen_orders: set[str] = set()
         for index, item in enumerate(parts):
             expected = min(core.SEGMENT, count - index * core.SEGMENT)
             if _count(item) != expected:
                 raise ValueError(f"{day} 第 {index + 1} 段条数错误")
             target = batch / f"transactions-{day}-part{index + 1:02d}.csv"
             shutil.copy2(_source(item), target)
-            core.validate_transactions(target, day, expected)
+            core.validate_transactions(target, day, expected, seen_orders)
             saved.append(target)
         supplied[day] = saved
         counts[day] = count

@@ -1,0 +1,264 @@
+import test from 'node:test';
+import {generateKeyPairSync,randomBytes,sign} from 'node:crypto';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {build} from 'esbuild';
+import {Miniflare} from 'miniflare';
+import {TOTP,Secret} from 'otpauth';
+const fixture=(await build({entryPoints:['tests/fixtures/security-worker.mjs'],bundle:true,write:false,format:'esm',platform:'browser',external:['cloudflare:workers','node:*'],target:'es2022'})).outputFiles[0].text;
+const origin='https://security.test';
+const password='Fixture-admin-password-123';
+const deviceKeys = generateKeyPairSync('ed25519');
+const devicePublicKey = deviceKeys.publicKey.export({format:'der',type:'spki'}).toString('base64');
+function deviceRequest(timestamp=String(Date.now()), nonce=randomBytes(16).toString('base64url'), privateKey=deviceKeys.privateKey) {
+  const message=Buffer.from(`UPay/staging/primary-recovery/v1\n${timestamp}\n${nonce}`);
+  return {
+    method:'POST',redirect:'manual',
+    headers:{
+      'UPay-Recovery-Time':timestamp,'UPay-Recovery-Nonce':nonce,
+      'UPay-Recovery-Signature':sign(null,message,privateKey).toString('base64url')
+    }
+  };
+}
+const options={name:'upay-security-test',modules:true,script:fixture,compatibilityDate:'2026-05-15',compatibilityFlags:['nodejs_compat'],cf:false,
+ bindings:{STAGING_PRIMARY_DEVICE_RECOVERY_PUBLIC_KEY:devicePublicKey,DASHBOARD_USERNAME:'upay',DASHBOARD_PASSWORD:password,DASHBOARD_SESSION_SECRET:'fixture-only-secret-not-used-by-live-accounts',DASHBOARD_ADDITIONAL_ADMINS:JSON.stringify([{username:'otheradmin',password:'Other-admin-password-123'}]),DASHBOARD_BD_ACCOUNTS:JSON.stringify([{username:'Katrina',password:'Fixture-BD-password-123',owner:'Katrina'}])},
+ kvNamespaces:['DASHBOARD_SNAPSHOTS'],
+ durableObjects:{SECURITY_ACCOUNTS_V2:{className:'UPaySecurityAccount',useSQLite:true},SECURITY_DIRECTORY_V2:{className:'UPayAccountDirectory',useSQLite:true}},
+ ratelimits:{LOGIN_RATE_LIMITER:{simple:{limit:1000,period:60}}}};
+const cookie=response=>response.headers.get('Set-Cookie')?.split(';')[0];
+const csrf=html=>html.match(/name="csrf" value="([^"]+)"/)?.[1];
+const code=(seed,time=Date.now())=>new TOTP({secret:Secret.fromBase32(seed),algorithm:'SHA1',digits:6,period:30}).generate({timestamp:time});
+test('Workers runtime: migration, MFA gates, CSRF, administration, immediate revocation and SQLite persistence',async()=>{
+ const persistence=await mkdtemp(join(tmpdir(),'upay-security-runtime-'));
+ let mf=new Miniflare({...options,durableObjectsPersist:persistence});
+ const snapshotKv=await mf.getKVNamespace('DASHBOARD_SNAPSHOTS');
+ await snapshotKv.put('dashboard:business:latest',JSON.stringify({business:{periods:[{overall:[{name:'Katrina'},{name:'Victor'},{name:'UPay'}]}]}}));
+ const get=(path,session)=>mf.dispatchFetch(origin+path,{redirect:'manual',headers:session?{Cookie:session}:{}});
+ const post=(path,fields,session,requestOrigin=origin)=>mf.dispatchFetch(origin+path,{method:'POST',redirect:'manual',headers:{Origin:requestOrigin,'Content-Type':'application/x-www-form-urlencoded',...(session?{Cookie:session}:{})},body:new URLSearchParams(fields)});
+ try{
+  const loginPage=await get('/access?lang=en');assert.equal(loginPage.status,200);const loginHtml=await loginPage.text();assert.match(loginHtml,/Welcome to UPay/);assert.doesNotMatch(loginHtml,/UP OPERATIONS · SECURITY|authenticator setup/);
+  assert.equal((await get('/api/dashboard')).status,401);
+  assert.equal((await get('/api/dashboard','__Host-upay_session=v1.old-cookie')).status,401);
+  assert.equal((await post('/access/login',{username:'upay',password},null,'https://other.test')).status,403);
+  assert.equal((await post('/access/login',{username:'upay',password:'wrong'})).status,401);
+  const login=await post('/access/login?lang=en',{username:'upay',password});assert.equal(login.status,303);
+  const enrolledCookie=cookie(login);assert.match(login.headers.get('Set-Cookie'),/HttpOnly; Secure; SameSite=Strict/);
+  assert.equal((await get('/api/dashboard',enrolledCookie)).status,403);
+  assert.equal((await get('/_next/static/data.js',enrolledCookie)).status,403);
+  let page=await (await get('/security?lang=en',enrolledCookie)).text();assert.match(page,/before accessing business data/);
+  assert.equal((await post('/security/mfa/start',{},enrolledCookie)).status,403);
+  const setup=await post('/security/mfa/start?lang=en',{csrf:csrf(page)},enrolledCookie);assert.equal(setup.status,200);
+  page=await setup.text();assert.match(page,/<svg/);const seed=page.match(/data-setup-key>([A-Z2-7]+)</)[1];
+  const invalid=await post('/security/mfa/confirm?lang=en',{csrf:csrf(page),code:'invalid'},enrolledCookie);
+  assert.equal(invalid.status,401);assert.match(await invalid.text(),new RegExp(`data-setup-key>${seed}<`));
+  const confirmed = await post('/security/mfa/confirm?lang=en',{csrf:csrf(page),code:code(seed,Date.now()-30000)},enrolledCookie);
+  assert.equal(confirmed.status,303);
+  assert.match(confirmed.headers.get('Location'),/^\/security\?/);
+  const firstChange = cookie(confirmed);
+  assert.equal((await get('/api/dashboard',firstChange)).status,403);
+  assert.equal((await get('/api/dashboard',enrolledCookie)).status,401);
+  const changePage = await (await get('/security',firstChange)).text();
+  assert.match(changePage,/Set a new password/);
+  assert.doesNotMatch(changePage,/name="code"/);
+  const rootPassword = 'Fixture-new-admin-password-456';
+  const rootChange = await post('/security/password',{csrf:csrf(changePage),password,next:rootPassword,confirm:rootPassword},firstChange);
+  assert.equal(rootChange.status,303);
+  assert.equal(rootChange.headers.get('Location'),'/');
+  const root = cookie(rootChange);
+  assert.equal((await get('/api/dashboard',root)).status,200);
+  const accountsResponse = await get('/security/accounts?lang=en&panel=light',root);
+  assert.equal(accountsResponse.headers.get('X-Frame-Options'),'SAMEORIGIN');
+  assert.match(accountsResponse.headers.get('Content-Security-Policy'),/frame-ancestors 'self'/);
+  const accounts = await accountsResponse.text();
+  assert.match(accounts,/data-panel="light"/);
+  assert.match(accounts,/Can manage/);
+  assert.doesNotMatch(accounts,/katrina|otheradmin/i);
+  assert.doesNotMatch(accounts,new RegExp(rootPassword));
+  assert.equal((await post('/access/login',{username:'otheradmin',password:'Other-admin-password-123'})).status,401);
+  assert.equal((await post('/access/login',{username:'Katrina',password:'Fixture-BD-password-123'})).status,401);
+  const create={username:'newbd',role:'bd',owner:'Katrina',csrf:csrf(accounts),reportExport:'yes',viewApiClients:'yes'};
+  assert.equal((await post('/security/admin/create',create,root)).status,403);
+  assert.doesNotMatch(accounts,/name="password"/);
+  const newAccountPage = await (await get('/security/accounts?lang=en&create=1&panel=light',root)).text();
+  assert.match(newAccountPage,/Verify and continue/);
+  assert.match(newAccountPage,/name="create" value="yes"/);
+  const elevate = await post('/security/admin/verify?panel=light',{password:rootPassword,code:code(seed),create:'yes',csrf:csrf(newAccountPage)},root);
+  assert.equal(elevate.status,303);
+  assert.match(elevate.headers.get('Location'),/create=1.*panel=light/);
+  const invalidAccount = await post('/security/admin/create?lang=en&panel=light',{...create,owner:''},root);
+  assert.equal(invalidAccount.status,400);
+  const invalidAccountHtml = await invalidAccount.text();
+  assert.match(invalidAccountHtml,/value="newbd"/);
+  assert.match(invalidAccountHtml,/Select an existing BD from the list/);
+  const internalOwner = await post('/security/admin/create?lang=zh',{...create,owner:'ＵＰａｙ'},root);
+  assert.equal(internalOwner.status,400);
+  assert.match(await internalOwner.text(),/UPay 属于自营/);
+  const misspelled = await post('/security/admin/create?lang=zh',{...create,owner:'Katrina错'},root);
+  assert.equal(misspelled.status,400);assert.match(await misspelled.text(),/名称不存在时无法保存/);
+  const selectionPage=await (await get('/security/accounts?create=1',root)).text();
+  assert.match(selectionPage,/role="combobox"/);assert.match(selectionPage,/data-bd-value="Victor"/);
+  assert.doesNotMatch(selectionPage,/data-bd-value="UPay"/);
+  const created=await post('/security/admin/create?lang=en',create,root);assert.equal(created.status,200);
+  const temporary=(await created.text()).match(/data-temporary-password>([^<]+)</)[1];
+  const bdLogin=await post('/access/login',{username:'NEWBD',password:temporary});let bd=cookie(bdLogin);
+  assert.equal((await get('/api/dashboard',bd)).status,403);
+  let personal=await (await get('/security',bd)).text();
+  const changed=await post('/security/password',{csrf:csrf(personal),password:temporary,next:'Fixture-personal-password-456',confirm:'Fixture-personal-password-456'},bd);
+  assert.equal(changed.status,303);const oldBd=bd;bd=cookie(changed);
+  assert.equal((await get('/api/dashboard',oldBd)).status,401);
+  const scoped=await (await get('/api/dashboard',bd)).json();assert.equal(scoped.principal.owner,'Katrina');
+  assert.equal(scoped.canExport,true);
+  assert.equal(scoped.viewApiClients,true);
+  assert.equal(scoped.canManageAccounts,false);
+  assert.equal((await get('/security/accounts',bd)).status,403);
+  personal=await (await get('/security',bd)).text();
+  assert.equal((await post('/security/admin/create',{...create,csrf:csrf(personal)},bd)).status,403);
+  const disabled=await post('/security/admin/update',{csrf:csrf(accounts),username:'newbd',role:'bd',owner:'Katrina'},root);assert.equal(disabled.status,303);
+  assert.equal((await get('/api/dashboard',bd)).status,401);
+  assert.equal((await post('/access/login',{username:'newbd',password:'Fixture-personal-password-456'})).status,401);
+  assert.equal((await post('/security/admin/update',{csrf:csrf(accounts),username:'upay',role:'bd',owner:'Katrina'},root)).status,403);
+  await post('/security/admin/update',{csrf:csrf(accounts),username:'newbd',role:'bd',owner:'Victor',active:'yes'},root);
+  bd=cookie(await post('/access/login',{username:'newbd',password:'Fixture-personal-password-456'}));
+  const updatedBd = await (await get('/api/dashboard',bd)).json();
+  assert.equal(updatedBd.principal.owner,'Victor');
+  assert.equal(updatedBd.canExport,false);
+  assert.equal(updatedBd.viewApiClients,false);
+  const createdAdmin = await post('/security/admin/create',{...create,username:'otheradmin',role:'admin',owner:'',manageBd:'yes'},root);
+  assert.equal(createdAdmin.status,200);
+  const adminTemporary = (await createdAdmin.text()).match(/data-temporary-password>([^<]+)</)[1];
+  const managePage = await (await get('/security/accounts?lang=zh&user=otheradmin',root)).text();
+  assert.match(managePage,/重置密码/);
+  assert.match(managePage,/重置 2FA/);
+  assert.doesNotMatch(managePage,/创建并生成临时密码/);
+  const invalidReset = await post('/security/admin/reset-mfa?lang=zh',{csrf:csrf(managePage),username:'otheradmin',confirm:'yes',reason:'短'},root);
+  assert.equal(invalidReset.status,400);
+  const invalidResetHtml = await invalidReset.text();
+  assert.match(invalidResetHtml,/请填写重置原因/);
+  assert.match(invalidResetHtml,/<details open><summary>重置 2FA/);
+  const otherLogin = await post('/access/login',{username:'otheradmin',password:adminTemporary});
+  const otherPending = cookie(otherLogin);
+  assert.match(otherLogin.headers.get('Location'),/^\/security\?/);
+  const otherSetup = await (await get('/security',otherPending)).text();
+  const otherQr = await (await post('/security/mfa/start',{csrf:csrf(otherSetup)},otherPending)).text();
+  const otherSeed = otherQr.match(/data-setup-key>([A-Z2-7]+)</)[1];
+  const otherSession = cookie(await post('/security/mfa/confirm',{csrf:csrf(otherQr),code:code(otherSeed,Date.now()-30000)},otherPending));
+  assert.equal((await get('/api/dashboard',otherSession)).status,403);
+  const otherChange = await (await get('/security',otherSession)).text();
+  const updatedAdmin = cookie(await post('/security/password',{csrf:csrf(otherChange),password:adminTemporary,next:'New-admin-pass-456',confirm:'New-admin-pass-456'},otherSession));
+  const adminAccounts = await get('/security/accounts',updatedAdmin);
+  assert.equal(adminAccounts.status,200);
+  const editWithoutReauth = await (await get('/security/accounts?user=newbd',updatedAdmin)).text();
+  assert.match(editWithoutReauth,/Save permissions/);
+  assert.equal((await post('/security/admin/update',{csrf:csrf(editWithoutReauth),username:'newbd',role:'bd',owner:'Victor错',active:'yes'},updatedAdmin)).status,400);
+  assert.equal((await post('/security/admin/update',{csrf:csrf(editWithoutReauth),username:'newbd',role:'bd',owner:'Victor',active:'yes'},updatedAdmin)).status,303);
+  assert.equal((await post('/security/admin/reset-password',{csrf:csrf(editWithoutReauth),username:'newbd'},updatedAdmin)).status,400);
+  assert.doesNotMatch(editWithoutReauth,/name="password"|name="code"/);
+  const resetFixture=await post('/security/admin/create',{...create,username:'resetfixture',role:'bd',owner:'Victor'},root);
+  assert.equal(resetFixture.status,200);
+  const resetByDelegate=await post('/security/admin/reset-password',{csrf:csrf(editWithoutReauth),username:'resetfixture',confirm:'yes'},updatedAdmin);
+  assert.equal(resetByDelegate.status,200);
+  assert.match(await resetByDelegate.text(),/data-temporary-password/);
+  assert.equal((await post('/security/admin/reset-mfa',{csrf:csrf(editWithoutReauth),username:'resetfixture',confirm:'yes'},updatedAdmin)).status,303);
+  bd = cookie(await post('/access/login',{username:'newbd',password:'Fixture-personal-password-456'}));
+  const adminHtml = await adminAccounts.text();
+  assert.match(adminHtml,/newbd/);
+  assert.doesNotMatch(adminHtml,/[?&]user=(?:otheradmin|upay)(?:#|")/i);
+  assert.equal((await (await get('/api/dashboard',updatedAdmin)).json()).canManageAccounts,true);
+  assert.equal((await (await get('/api/dashboard',updatedAdmin)).json()).includeInHouse,false);
+  const delegateVerification = await post('/security/admin/verify',{
+    csrf:csrf(adminHtml),password:'New-admin-pass-456',code:code(otherSeed)
+  },updatedAdmin);
+  assert.equal(delegateVerification.status,303);
+  const updateAsDelegate = {csrf:csrf(adminHtml),username:'newbd',role:'bd',owner:'Victor',active:'yes'};
+  assert.equal((await post('/security/admin/update',{...updateAsDelegate,reportExport:'yes'},updatedAdmin)).status,403);
+  assert.equal((await post('/security/admin/update',{...updateAsDelegate,viewApiClients:'yes'},updatedAdmin)).status,403);
+  assert.equal((await post('/security/admin/update',{...updateAsDelegate,role:'admin'},updatedAdmin)).status,403);
+  assert.equal((await post('/security/admin/reset-password',{csrf:csrf(adminHtml),username:'upay',confirm:'yes'},updatedAdmin)).status,403);
+  assert.equal((await post('/security/admin/update',updateAsDelegate,updatedAdmin)).status,303);
+  assert.equal((await get('/api/dashboard',bd)).status,401);
+  bd = cookie(await post('/access/login',{username:'newbd',password:'Fixture-personal-password-456'}));
+  const attemptedElevatedScope = await post('/security/admin/update',{...updateAsDelegate,role:'admin-full'},updatedAdmin);
+  assert.equal(attemptedElevatedScope.status,403);
+  const scopeUpdate = {csrf:csrf(managePage),username:'otheradmin',role:'admin-full',active:'yes',manageBd:'yes'};
+  assert.equal((await post('/security/admin/update',scopeUpdate,root)).status,303);
+  assert.equal((await get('/api/dashboard',updatedAdmin)).status,401);
+  const fullScopeEdit = await (await get('/security/accounts?lang=zh&user=otheradmin',root)).text();
+  assert.match(fullScopeEdit,/value="admin-full" selected/);
+  assert.equal((await post('/security/admin/update',{...scopeUpdate,role:'admin'},root)).status,303);
+  const limitedScopeEdit = await (await get('/security/accounts?lang=zh&user=otheradmin',root)).text();
+  assert.match(limitedScopeEdit,/value="admin" selected/);
+  const resetFields = {csrf:csrf(managePage),username:'otheradmin',confirm:'yes'};
+  const resetPassword = await post('/security/admin/reset-password',resetFields,root);
+  assert.equal(resetPassword.status,200);
+  const resetTemporary = (await resetPassword.text()).match(/data-temporary-password>([^<]+)</)[1];
+  assert.equal((await get('/api/dashboard',updatedAdmin)).status,401);
+  assert.equal((await post('/access/login',{username:'otheradmin',password:adminTemporary})).status,401);
+  const withExistingFactor = await post('/access/login',{username:'otheradmin',password:resetTemporary});
+  assert.match(withExistingFactor.headers.get('Location'),/^\/access\?/);
+  assert.equal((await post('/security/admin/reset-mfa',{...resetFields,reason:'Identity verified'},root)).status,303);
+  assert.equal((await get('/api/dashboard',cookie(withExistingFactor))).status,401);
+  const mustReenroll = await post('/access/login',{username:'otheradmin',password:resetTemporary});
+  assert.match(mustReenroll.headers.get('Location'),/^\/security\?/);
+  assert.equal((await get('/api/dashboard',cookie(mustReenroll))).status,403);
+  const priorBd=bd;
+  await mf.dispose();mf=new Miniflare({...options,durableObjectsPersist:persistence});
+  assert.equal((await (await get('/api/dashboard',priorBd)).json()).principal.owner,'Victor');
+  const persistedRoot=cookie(await post('/access/login',{username:'upay',password:rootPassword}));
+  assert.match(await (await get('/access?lang=en',persistedRoot)).text(),/Two-factor verification/);
+  assert.equal((await get('/api/dashboard',persistedRoot)).status,403);
+  const publicLogin = await (await get('/access?lang=zh')).text();
+  assert.doesNotMatch(publicLogin,/恢复主账号|\/recover/);
+  assert.equal((await get('/recover?lang=zh')).status,404);
+  assert.equal((await get('/recover/'+'x'.repeat(43))).status,404);
+  assert.equal((await get('/recover/device')).status,404);
+  assert.equal((await post('/recover/device',{})).status,404);
+  const recover = options => mf.dispatchFetch(origin+'/recover/device',options);
+  const stranger = generateKeyPairSync('ed25519').privateKey;
+  assert.equal((await recover(deviceRequest(undefined,undefined,stranger))).status,404);
+  assert.equal((await recover(deviceRequest(String(Date.now()-180000)))).status,400);
+  assert.equal((await get('/api/dashboard',root)).status,200);
+  const signed = deviceRequest();
+  const simultaneous = await Promise.all([recover(signed),recover(signed)]);
+  assert.deepEqual(simultaneous.map(r=>r.status).sort(),[200,409]);
+  const recoveryResult = simultaneous.find(response=>response.status===200);
+  assert.match(recoveryResult.headers.get('Cache-Control'),/no-store/);
+  assert.equal(recoveryResult.headers.has('Set-Cookie'),false);
+  const {username,temporary:factorPassword} = await recoveryResult.json();
+  assert.equal(username,'upay');
+  assert.equal((await get('/api/dashboard',persistedRoot)).status,401);
+  assert.equal((await get('/api/dashboard',root)).status,401);
+  assert.equal((await post('/access/login',{username:'upay',password:rootPassword})).status,401);
+  const newPrimary = await post('/access/login',{username:'upay',password:factorPassword});
+  assert.match(newPrimary.headers.get('Location'),/^\/security\?/);
+  const newPending = cookie(newPrimary);
+  const enrollment = await (await get('/security',newPending)).text();
+  const newQr = await (await post('/security/mfa/start',{csrf:csrf(enrollment)},newPending)).text();
+  const newSeed = newQr.match(/data-setup-key>([A-Z2-7]+)</)[1];
+  assert.notEqual(newSeed,seed);
+  const newFactor = await post('/security/mfa/confirm',{csrf:csrf(newQr),code:code(newSeed)},newPending);
+  const changeSession = cookie(newFactor);
+  assert.equal((await get('/api/dashboard',changeSession)).status,403);
+  const recoveryChangePage = await (await get('/security',changeSession)).text();
+  const completeRecovery = await post('/security/password',{csrf:csrf(recoveryChangePage),password:factorPassword,next:'Final-fixture-password-42',confirm:'Final-fixture-password-42'},changeSession);
+  assert.equal(completeRecovery.headers.get('Location'),'/');
+  assert.equal((await get('/api/dashboard',cookie(completeRecovery))).status,200);
+ }finally{await mf.dispose();await rm(persistence,{recursive:true,force:true});}
+});
+
+ test('production bootstrap preserves legacy accounts and isolates staging recovery signatures',async()=>{
+ const mf=new Miniflare({...options,bindings:{...options.bindings,SECURITY_ENVIRONMENT:'production',PRODUCTION_PRIMARY_DEVICE_RECOVERY_PUBLIC_KEY:devicePublicKey}});
+ try{
+  for(const [username,pwd] of [['Katrina','Fixture-BD-password-123'],['otheradmin','Other-admin-password-123']]){
+   const response=await mf.dispatchFetch(origin+'/access/login',{method:'POST',redirect:'manual',headers:{Origin:origin,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({username,password:pwd})});
+   assert.equal(response.status,303);
+   if(username==='Katrina'){
+    const data=await mf.dispatchFetch(origin+'/api/dashboard',{headers:{Cookie:cookie(response)}});
+    assert.equal(data.status,200);assert.equal((await data.json()).principal.owner,'Katrina');
+   }
+  }
+  const wrongEnvironment=await mf.dispatchFetch(origin+'/recover/device',deviceRequest());
+  assert.equal(wrongEnvironment.status,404);
+ }finally{await mf.dispose();}
+});

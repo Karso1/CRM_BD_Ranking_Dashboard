@@ -7,9 +7,16 @@ import argparse
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from wallet_table_cache import TableReadCache
+import wallet_data_layout as layout
+
+TABLE_CACHE: TableReadCache | None = None
 
 
 def normalise_columns(frame: pd.DataFrame) -> pd.DataFrame:
@@ -27,10 +34,14 @@ def read_csv(path: Path) -> pd.DataFrame:
     raise ValueError(f"无法读取 CSV 编码：{path.name}")
 
 
-def read_table(path: Path) -> pd.DataFrame:
+def _read_table_uncached(path: Path) -> pd.DataFrame:
     if path.suffix.lower() == ".csv":
         return read_csv(path)
     return normalise_columns(pd.read_excel(path, dtype=str))
+
+
+def read_table(path: Path) -> pd.DataFrame:
+    return _read_table_uncached(path) if TABLE_CACHE is None else TABLE_CACHE.read(path, _read_table_uncached)
 
 
 def require_columns(frame: pd.DataFrame, columns: list[str], source: str) -> None:
@@ -83,7 +94,7 @@ def load_configuration(path: Path) -> tuple[pd.DataFrame, pd.DataFrame, list[str
     master agent. Only names in the workbook's ``BD`` list may be shown as a BD;
     other internal staff are aggregated as ``UPay``.
     """
-    frame = normalise_columns(pd.read_excel(path, dtype=str))
+    frame = read_table(path)
     require_columns(frame, ["总代UID", "上一级UID", "商务", "代理商", "月份", "目标", "BD"], path.name)
     for column in frame:
         frame[column] = as_text(frame[column])
@@ -128,7 +139,7 @@ def load_configuration(path: Path) -> tuple[pd.DataFrame, pd.DataFrame, list[str
     return mapping, pd.DataFrame(target_rows, columns=["month", "bd", "target"]), allowed_bds
 
 
-def column_names(path: Path) -> set[str]:
+def _column_names_uncached(path: Path) -> set[str]:
     if path.suffix.lower() == ".csv":
         # 只读取表头；历史交易 CSV 很大，不需要为识别文件而加载整份内容。
         for encoding in ("utf-8-sig", "utf-8", "gb18030"):
@@ -140,12 +151,19 @@ def column_names(path: Path) -> set[str]:
     return set(normalise_columns(pd.read_excel(path, nrows=0)).columns)
 
 
+def column_names(path: Path) -> set[str]:
+    if TABLE_CACHE is None:
+        return _column_names_uncached(path)
+    return set(TABLE_CACHE.read(path, lambda source: pd.DataFrame(columns=sorted(_column_names_uncached(source))), kind='headers').columns)
+
+
 def source_files(input_dir: Path) -> tuple[Path, Path, list[Path]]:
-    candidates = [path for path in input_dir.iterdir() if path.is_file() and not path.name.startswith(".")]
-    relationship = next((path for path in candidates if "代理关系查询" in path.name), None)
-    cards = next((path for path in candidates if "用户卡片" in path.name), None)
-    if not relationship or not cards:
-        raise FileNotFoundError("total data 中必须有代理关系查询文件和用户卡片文件。")
+    relations = layout.relationship_files(input_dir)
+    snapshots = layout.cards_files(input_dir)
+    if len(relations) != 1 or len(snapshots) != 1:
+        raise ValueError("代理关系底表和用户卡片快照必须各有且只有一份，请检查对应分类目录。")
+    relationship, cards = relations[0], snapshots[0]
+    candidates = layout.transaction_candidates(input_dir)
     transactions = []
     for path in candidates:
         if path in {relationship, cards} or path.suffix.lower() not in {".csv", ".xlsx"}:
@@ -160,7 +178,7 @@ def source_files(input_dir: Path) -> tuple[Path, Path, list[Path]]:
     # Concatenate older exports first so drop_duplicates(..., keep="last") below
     # keeps the row from the latest exported workbook when order IDs overlap.
     # Use modification time as the primary order; filename is a deterministic tie-break.
-    return relationship, cards, sorted(transactions, key=lambda path: (path.stat().st_mtime_ns, path.name))
+    return relationship, cards, sorted(transactions, key=lambda path: (path.stat().st_mtime_ns, path.name, path.as_posix()))
 
 
 def read_relationship_with_updates(path: Path) -> pd.DataFrame:
@@ -381,7 +399,7 @@ def create_backfill(input_dir: Path, configuration_book: Path, output_dir: Path,
 
 def main() -> int:
     script_dir = Path(__file__).resolve().parent
-    default_mapping = script_dir.parent / "total data" / "代理关系及月份目标.xlsx"
+    default_mapping = layout.mapping_workbook(script_dir.parent / "total data")
     parser = argparse.ArgumentParser(description="Backfill UPay Wallet daily metrics from historical backend exports.")
     parser.add_argument("--input-dir", type=Path, required=True)
     parser.add_argument("--mapping-workbook", type=Path, default=default_mapping, help="代理关系及月份目标.xlsx")
@@ -389,7 +407,13 @@ def main() -> int:
     parser.add_argument("--from", dest="start", help="Inclusive date, YYYY-MM-DD")
     parser.add_argument("--to", dest="end", help="Inclusive date, YYYY-MM-DD")
     parser.add_argument("--config", type=Path, default=script_dir / "config.json")
+    parser.add_argument('--calculation-mode', choices=('fast','full'), default='fast', help='fast 复用未变化文件解析；full 重新读取全部历史。两者使用同一套业务规则。')
+    parser.add_argument('--table-cache', type=Path, default=script_dir / 'cache/tables')
     args = parser.parse_args()
+    global TABLE_CACHE
+    TABLE_CACHE = TableReadCache(args.table_cache.resolve(), Path(__file__), refresh=args.calculation_mode == 'full')
+    started = time.monotonic()
+    print('UPW 模式：' + ('日常快速更新（复用未变化文件，完整汇总）' if args.calculation_mode == 'fast' else '历史完整重算（重新读取全部文件）'), flush=True)
     try:
         if args.start:
             pd.Timestamp(args.start)
@@ -399,6 +423,10 @@ def main() -> int:
             raise ValueError("--from 不能晚于 --to")
         config = json.loads(args.config.read_text(encoding="utf-8"))
         destination = create_backfill(args.input_dir, args.mapping_workbook, args.output_dir, config, args.start, args.end)
+        stats = {'calculation_mode':args.calculation_mode,'seconds':round(time.monotonic()-started,2),
+            'cache_hits':TABLE_CACHE.hits,'parsed':TABLE_CACHE.misses,'repaired':TABLE_CACHE.repairs}
+        (destination / 'calculation_stats.json').write_text(json.dumps(stats, ensure_ascii=False, indent=2),encoding='utf-8')
+        print(f"文件解析缓存：命中 {TABLE_CACHE.hits}，重新读取 {TABLE_CACHE.misses}，修复 {TABLE_CACHE.repairs}；用时 {stats['seconds']} 秒。",flush=True)
         print(f"历史回填完成：{destination}")
         return 0
     except Exception as error:
