@@ -2,11 +2,12 @@ import { type AccountBootstrap, type AccountRole, canonicalUsername, type Sessio
 import { csrfToken, digest, equal, passwordHash, randomToken } from './security-crypto';
 import { accountsPage, challengePage, enrollmentPage, loginHistoryPage, personalPage, expiredPanel, secureLoginPage, securityMessage, securityPath, temporaryPasswordPage, type AccountDraft, type SecurityLanguage } from './security-pages';
 import { isUpayOwner } from './bd-scope';
+import { includesPlatform, isPlatformAccess, type PlatformAccess } from './platform-access';
 import { privateResponse, trustedSync, type Principal } from './site-access';
 
 export const SECURITY_COOKIE = '__Host-upay_secure';
 type Identity = { username: string; token: string };
-export type SecurityDecision = { response?: Response; principal: Principal | null; canExport?: boolean; canManageAccounts?: boolean; includeInHouse?: boolean; viewApiClients?: boolean };
+export type SecurityDecision = { response?: Response; principal: Principal | null; platformAccess?: PlatformAccess; canExport?: boolean; canManageAccounts?: boolean; includeInHouse?: boolean; viewApiClients?: boolean };
 
 /** Legacy configuration is a migration source, not an alternative password once
  * an account exists in the new strongly consistent account store. */
@@ -31,10 +32,10 @@ export function bootstrapAccounts(env: Cloudflare.Env): Map<string, AccountBoots
   }
   return result;
 }
-export async function availableBdOwners(env: Cloudflare.Env): Promise<string[]> {
+export async function availableBdOwners(env: Cloudflare.Env, access: PlatformAccess = 'both'): Promise<string[]> {
   const names = new Map<string,string>();
   const normalize = (value:string) => value.normalize('NFKC').trim().toLowerCase();
-  const platforms = ['business','wallet'];
+  const platforms = (['business','wallet'] as const).filter(platform => includesPlatform(access, platform));
   const snapshots = await Promise.all(platforms.map(platform=>env.DASHBOARD_SNAPSHOTS.get(`dashboard:${platform}:latest`,{type:'json'})));
   for (const [index,platform] of platforms.entries()) {
     const snapshot = snapshots[index] as Record<string,unknown> | null;
@@ -199,13 +200,16 @@ export async function securityAccess(request: Request, env: Cloudflare.Env): Pro
         let owner = get('owner').trim();
         if (role === 'bd' && (path === '/security/admin/create' || path === '/security/admin/update')) {
           if (isUpayOwner(owner)) throw new Error('owner-internal');
-          const owners = await availableBdOwners(env);
+          const owners = await availableBdOwners(env,view.platformAccess);
           const key = owner.normalize('NFKC').toLowerCase();
           const selected = owners.find(name=>name.normalize('NFKC').toLowerCase()===key);
           if (!selected) throw new Error('owner');
           owner = selected;
         }
-        const delegate = view.primary ? undefined : identity.username;
+        const delegate = view.primary ? undefined : {username:identity.username,platformAccess:view.platformAccess};
+        const requestedAccess = get('platformAccess');
+        if (requestedAccess && (!isPlatformAccess(requestedAccess) || delegate)) throw new Error('forbidden');
+        const platformAccess = isPlatformAccess(requestedAccess) ? requestedAccess : undefined;
         const reportExport = get('reportExport') === 'yes';
         const viewApiClients = get('viewApiClients') === 'yes';
         const manageBd = get('manageBd') === 'yes';
@@ -220,13 +224,13 @@ export async function securityAccess(request: Request, env: Cloudflare.Env): Pro
           // name with no account state; it never becomes an unlisted account.
           await directory(env).register([...bootstrapAccounts(env).keys(),username]);
           temporary=randomToken();
-          await target.create({username,password:temporary,role,primary:false,owner:role==='bd'?owner:'',reportExport,manageBd,includeInHouse,viewApiClients},delegate);
+          await target.create({username,password:temporary,role,primary:false,owner:role==='bd'?owner:'',platformAccess,reportExport,manageBd,includeInHouse,viewApiClients},delegate);
           await directory(env).register([username]);event='account-created';
         }else{
           if(!legacy&&!(await directory(env).exists(username)))throw new Error('forbidden');
           if(path==='/security/admin/update'){
             if(role!=='admin'&&role!=='bd')throw new Error('forbidden');
-            await target.adminUpdate({role:role as AccountRole,owner,active:get('active')==='yes',reportExport,manageBd,includeInHouse,viewApiClients},legacy,delegate);event='account-updated';
+            await target.adminUpdate({role:role as AccountRole,owner,active:get('active')==='yes',platformAccess,reportExport,manageBd,includeInHouse,viewApiClients},legacy,delegate);event='account-updated';
           }else if(path==='/security/admin/reset-password'||path==='/security/admin/reset-mfa'){
             if(get('confirm')!=='yes')throw new Error('confirm-reset');
             const kind=path.endsWith('reset-password')?'password':'mfa';
@@ -269,13 +273,13 @@ export async function securityAccess(request: Request, env: Cloudflare.Env): Pro
         const [profiles,audit,bdOwners]=await Promise.all([
           Promise.all(names.map(name=>account(env,name).summary(legacy.get(name)))),
           view.primary && !selected && !creating ? dir.audit() : Promise.resolve([]),
-          selected || creating ? availableBdOwners(env) : Promise.resolve([]),
+          selected || creating ? availableBdOwners(env,view.platformAccess) : Promise.resolve([]),
         ]);
         const saved = url.searchParams.get('saved');
         const message = saved === 'mfa'
           ? (lang === 'zh' ? '已重置 2FA。旧会话已退出。' : '2FA reset. Previous sessions were signed out.')
           : saved === 'permissions' ? (lang === 'zh' ? '权限已保存。' : 'Permissions saved.') : undefined;
-        return answer(accountsPage(profiles.filter((x):x is NonNullable<typeof x>=>x!==null && (view?.primary || x.role==='bd')),audit,selected,{
+        return answer(accountsPage(profiles.filter((x):x is NonNullable<typeof x>=>x!==null && (view?.primary || (x.role==='bd' && includesPlatform(view!.platformAccess,x.platformAccess)))),audit,selected,{
           ...options,bdOwners,createAccount:creating,
           reset: url.searchParams.get('reset')==='mfa'?'mfa':url.searchParams.get('reset')==='password'?'password':undefined,
           message,success:Boolean(message)
@@ -289,8 +293,10 @@ export async function securityAccess(request: Request, env: Cloudflare.Env): Pro
       return answer(api?privateResponse(Response.json({error:view?'Security setup required.':'Authentication required.'},{status:view?403:401})):redirect(securityPath(view?'/security':'/access',lang)));
     }
     const principal=principalFor(view);
+    if(path==='/api/dashboard' && view.platformAccess!=='both' && url.searchParams.get('platform')!==view.platformAccess)
+      return answer(privateResponse(Response.json({error:'Forbidden.'},{status:403})));
     if(principal.role==='bd'&&!(['GET','HEAD'].includes(request.method)&&(path==='/'||path.startsWith('/_next/')||path==='/vinext-client-entry-manifest.json'||path==='/api/permissions'||(path==='/api/api-clients'&&view.viewApiClients)||(path==='/api/dashboard'&&url.searchParams.get('refresh')!=='1'))))return answer(privateResponse(Response.json({error:'Forbidden.'},{status:403})));
-    return {principal,canExport:view.reportExport,canManageAccounts:view.manageBd,includeInHouse:view.includeInHouse,viewApiClients:view.viewApiClients};
+    return {principal,platformAccess:view.platformAccess,canExport:view.reportExport,canManageAccounts:view.manageBd,includeInHouse:view.includeInHouse,viewApiClients:view.viewApiClients};
   }catch(error){
     const code=error instanceof Error?error.message:'unavailable',message=securityMessage(code,lang);
     if(code==='session'&&panel)return answer(expiredPanel({lang,panel}));
@@ -312,13 +318,14 @@ export async function securityAccess(request: Request, env: Cloudflare.Env): Pro
         const draft: AccountDraft | undefined = createAction || path === '/security/admin/update' ? {
           username:getDraft('username',64), owner:getDraft('owner',128), role:['admin','admin-full'].includes(getDraft('role',10)) ? 'admin':'bd',
           includeInHouse:getDraft('role',10)==='admin-full',
+          platformAccess:isPlatformAccess(getDraft('platformAccess',8)) ? getDraft('platformAccess',8) as PlatformAccess : undefined,
           active:getDraft('active',3)==='yes', reportExport:getDraft('reportExport',3)==='yes',
           manageBd:getDraft('manageBd',3)==='yes', viewApiClients:getDraft('viewApiClients',3)==='yes'
         } : undefined;
         const reason = getDraft('reason',300);
-        return answer(accountsPage(profiles.filter((x):x is NonNullable<typeof x>=>x!==null && (view?.primary || x.role==='bd')),
+        return answer(accountsPage(profiles.filter((x):x is NonNullable<typeof x>=>x!==null && (view?.primary || (x.role==='bd' && includesPlatform(view!.platformAccess,x.platformAccess)))),
           [], verifyAction || editing ? selected : '', {
-            ...options, bdOwners:await availableBdOwners(env), view:{...view,elevated:code==='reauth'?false:view.elevated},
+            ...options, bdOwners:await availableBdOwners(env,view.platformAccess), view:{...view,elevated:code==='reauth'?false:view.elevated},
             createAccount:createAction || (verifyAction && getDraft('create',3)==='yes'),
             draft, reset:resetAction ?? (verifyAction ? getDraft('reset',8)==='mfa'?'mfa':getDraft('reset',8)==='password'?'password':undefined : undefined), reason
           },status));

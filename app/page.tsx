@@ -14,11 +14,12 @@ import { agentActivity, activityKey } from "@/lib/agent-activity";
 import { AgentProfileButton } from "@/components/agent-profile";
 import { findAgentProfile, compareCooperationStart, type AgentProfile } from "@/lib/agent-profiles";
 import { displayedOwner as publicOwner, entityIdentity } from "@/lib/owner-display";
+import { includesPlatform, isPlatformAccess, type Platform, type PlatformAccess } from "@/lib/platform-access";
 import { createWorkbook, type WorkbookSheet } from "@/lib/xlsx-export";
 
 type View = "BD" | "总体" | "代理商" | "API";
 type Lang = "zh" | "en";
-type Platform = "business" | "wallet";
+
 type SortKey = "name" | "owner" | "target" | "recharge" | "rechargeAmount" | "completion" | "consumption" | "yesterday" | "cardsVirtual" | "cardsPhysical" | "status" | "cooperationStart";
 type CardMetrics = { cards:number; cardsVirtual?:number; cardsPhysical?:number };
 type Overall = { name:string; target:number; recharge:number; rechargeAmount?:number; consumption?:number; yesterday:number } & CardMetrics;
@@ -54,6 +55,8 @@ export default function Home(){
  const [periodSets,setPeriodSets]=useState<Record<Platform,Period[]>>(fallbackPeriods);
  const [profileSets,setProfileSets]=useState<Record<Platform,AgentProfile[]>>({business:[],wallet:[]});
  const [scopeOwner,setScopeOwner]=useState<string|null>(null);
+ const [platformAccess,setPlatformAccess]=useState<PlatformAccess|null>(null);
+ const [permissionError,setPermissionError]=useState(false);
  const [canExport,setCanExport]=useState(false);
  const [canManageAccounts,setCanManageAccounts]=useState(false);
  const [canApiClients,setCanApiClients]=useState(false);
@@ -80,12 +83,24 @@ export default function Home(){
  useEffect(()=>{clearSiteCache();},[]);
  useEffect(()=>{
   const controller=new AbortController();
-  fetch("/api/permissions",{cache:"no-store",signal:controller.signal}).then(response=>response.ok?response.json() as Promise<{canExport?:boolean;canManageAccounts?:boolean;canApiClients?:boolean}>:null).then(permissions=>{setCanExport(permissions?.canExport===true);setCanManageAccounts(permissions?.canManageAccounts===true);setCanApiClients(permissions?.canApiClients===true)}).catch(()=>setCanExport(false));
+  fetch("/api/permissions",{cache:"no-store",signal:controller.signal}).then(async response=>{
+   if(response.status===401){window.location.replace("/access");return}
+   if(!response.ok)throw new Error("Permissions unavailable");
+   const permissions=await response.json() as {platformAccess?:unknown;canExport?:boolean;canManageAccounts?:boolean;canApiClients?:boolean}|null;
+   if(controller.signal.aborted)return;
+   if(!isPlatformAccess(permissions?.platformAccess))throw new Error("Invalid platform access");
+   const access=permissions.platformAccess;
+   setPlatform(current=>includesPlatform(access,current)?current:"wallet");
+   setPlatformAccess(access);
+   setCanExport(permissions.canExport===true);
+   setCanManageAccounts(permissions.canManageAccounts===true);
+   setCanApiClients(permissions.canApiClients===true);
+  }).catch(()=>{if(!controller.signal.aborted){setPermissionError(true);setSyncing(false)}});
   return()=>controller.abort();
  },[]);
  // Render the dated, explicitly labelled snapshot while a live read is pending.
  const syncData=useCallback(async(nextPlatform:Platform=platform,force=false,silent=false)=>{
-  if(logoutInProgress.current)return;
+  if(logoutInProgress.current||!platformAccess||!includesPlatform(platformAccess,nextPlatform))return;
   if(!force&&Date.now()-lastChecked.current[nextPlatform]<60000){setSyncing(false);return}
   activeRequest.current?.abort();
   const controller=new AbortController();activeRequest.current=controller;
@@ -128,7 +143,7 @@ export default function Home(){
    setSyncFailed(false);
   }catch{if(requestId===requestSequence.current){setSyncFailed(true)}}
   finally{window.clearTimeout(timeout);if(activeRequest.current===controller)activeRequest.current=null;if(requestId===requestSequence.current)setSyncing(false)}
- },[platform]);
+ },[platform,platformAccess]);
  useEffect(()=>{
   let disposed=false,inFlight=false;
   const update=async()=>{if(disposed||logoutInProgress.current||inFlight||activeRequest.current||document.visibilityState==="hidden")return;inFlight=true;await syncData(platform,false,true);inFlight=false};
@@ -231,7 +246,7 @@ export default function Home(){
  const switchMonth=(id:string)=>{if(id==="all"){setMonth("all");setMode("range");setStart(historyStart);setEnd(lastDate);setOwner("全部BD");return}const next=periods.find(p=>p.id===id)!;setMonth(id);setStart(next.start);setEnd(next.end);setOwner("全部BD")};
  const switchMode=(nextMode:"mtd"|"range")=>{if(nextMode==="range"){setMode("range");setMonth("all");setStart(historyStart);setEnd(lastDate);return}const latest=defaultReportingPeriod(periods,reportingDate(platform));setMode("mtd");setMonth(latest.id);setStart(latest.start);setEnd(reportingEnd(latest,reportingDate(platform)))};
  const resetFilters=()=>{const latest=defaultReportingPeriod(periods,reportingDate(platform));setMonth(latest.id);setMode("mtd");setStart(latest.start);setEnd(reportingEnd(latest,reportingDate(platform)));setOwner("全部BD");setColumnSort(null);setSearch("");setView("BD")};
- const switchPlatform=(nextPlatform:Platform)=>{const next=defaultReportingPeriod(periodSets[nextPlatform],reportingDate(nextPlatform));setPlatform(nextPlatform);setMonth(next.id);setMode("mtd");setStart(next.start);setEnd(reportingEnd(next,reportingDate(nextPlatform)));setOwner("全部BD");setColumnSort(null);setView("BD");setSearch("")};
+ const switchPlatform=(nextPlatform:Platform)=>{if(!platformAccess||!includesPlatform(platformAccess,nextPlatform))return;const next=defaultReportingPeriod(periodSets[nextPlatform],reportingDate(nextPlatform));setPlatform(nextPlatform);setMonth(next.id);setMode("mtd");setStart(next.start);setEnd(reportingEnd(next,reportingDate(nextPlatform)));setOwner("全部BD");setColumnSort(null);setView("BD");setSearch("")};
  const state=(rate?:number)=>rate==null?[t.noTarget,"neutral"]:rate>=1?[t.above,"green"]:rate>=.7?[t.onTrack,"blue"]:rate>=.43?[t.watch,"amber"]:[t.behind,"red"];
  const SortTh=({label,sortKey}:{label:string;sortKey:SortKey})=>{const active=columnSort?.key===sortKey,ascending=active&&columnSort?.direction==="asc",Icon=active?(ascending?ArrowUp:ArrowDown):ArrowUpDown;return <th aria-sort={active?(ascending?"ascending":"descending"):"none"}><button type="button" className={`sort-header ${active?"active":""}`} onClick={()=>setColumnSort({key:sortKey,direction:active?(ascending?"desc":"asc"):(sortKey==="name"||sortKey==="owner"?"asc":"desc")})}><span>{label}</span><Icon size={12}/></button></th>};
  const activityState=(row:{name:string;owner:string;type?:string})=>{
@@ -278,10 +293,11 @@ export default function Home(){
   const link=document.createElement("a");link.href=url;link.download=`UPay-${isWallet?"UPW":"UPB"}-${mode==="mtd"?period.start:start}-${end}.xlsx`;document.body.appendChild(link);link.click();link.remove();window.setTimeout(()=>URL.revokeObjectURL(url),60000);
  };
  return <main className="dashboard-shell" id="top"><aside className="side-nav"><div className="brand"><Image src="/upay-logo.png" alt="UPay" width={31} height={31}/><strong>UPay</strong></div><p className="nav-caption">{lang==="zh"?"快速定位":"QUICK JUMP"}</p><nav><button className={`nav-link ${nav==="dashboard"?"active":""}`} onClick={()=>go("dashboard","BD")}><LayoutDashboard size={18}/>{t.dashboard}</button><button className={`nav-link ${nav==="entities"?"active":""}`} onClick={()=>go("entities","代理商")}><Waypoints size={18}/>{isWallet?(lang==="zh"?"代理商排名":"Agent ranking"):t.entities}</button>{canApiClients&&<button className={`nav-link ${nav==="clients"?"active":""}`} onClick={()=>{setClientsVisited(true);setNav("clients")}}><UsersRound size={18}/>{lang==="zh"?"API 客户更新":"API client update"}</button>}{<button className={`nav-link ${nav==="security"?"active":""}`} onClick={()=>go("security")}><ShieldCheck size={18}/>{lang==="zh"?"个人安全":"Personal security"}</button>}{canManageAccounts&&<button className={`nav-link ${nav==="accounts"?"active":""}`} onClick={()=>go("accounts")}><UsersRound size={18}/>{lang==="zh"?"账号管理":"Accounts"}</button>}</nav></aside>
- <div className="workspace"><div hidden={nav!=="clients"}>{canApiClients&&clientsVisited&&<ApiClientUpdate lang={lang} onLanguage={()=>setLang(lang==="en"?"zh":"en")}/>}</div><div style={{display:nav==="clients"?"none":"contents"}}><header className="topbar"><div className="title-block"><p className="eyebrow">UP OPERATIONS · {isWallet?"UPAY WALLET":"UP BUSINESS"}{isStaging&&<span className="staging-badge">{lang==="zh"?"测试环境":"STAGING"}</span>}</p><h1>{securityNav?securityTitle:<><em>{lang==="zh"?"趋势":"Trend"}</em> {lang==="zh"?"洞察":"Intelligence"}</>}</h1>{!securityNav&&<p className="subtitle">{t.sub}</p>}</div><div className="topbar-actions"><ThemeToggle lang={lang}/><div className="platform-switch" aria-label={lang==="zh"?"平台切换":"Platform switch"}><button className={!isWallet?"selected":""} onClick={()=>switchPlatform("business")}>UP Business</button><button className={isWallet?"selected":""} onClick={()=>switchPlatform("wallet")}>UPay Wallet</button></div><button className="language-button" aria-label={lang==="zh"?"切换为英文":"Switch to Chinese"} onClick={()=>setLang(lang==="zh"?"en":"zh")}>{t.language}</button>{syncing&&<span className="sync-status" role="status" aria-live="polite">{lang==="zh"?"正在核对最新数据…":"Checking latest data…"}</span>}<button className="icon-button" aria-label={lang==="zh"?"刷新数据":"Refresh dashboard data"} title={syncFailed?(lang==="zh"?"最新数据暂未核对成功，点击重试；当前保留上次数据":"Latest check failed. Click to retry; previous data is retained."):(lang==="zh"?"重新读取所选平台数据":"Refresh selected platform data")} onClick={()=>{if(securityNav){const page=nav==="accounts"?"accounts":"security";setSecurityRefresh(old=>({...old,[page]:old[page]+1}));}else void syncData(platform,true);}} disabled={!securityNav&&syncing}><RefreshCw size={17} className={syncing?"spin":""}/></button>{canExport&&<DropdownMenu><DropdownMenuTrigger asChild><button className="export-button" type="button" aria-label={lang==="zh"?"选择导出格式":"Choose export format"}><Download size={17}/><span>{lang==="zh"?"导出":"Export"}</span><ChevronDown className="export-chevron" size={14}/></button></DropdownMenuTrigger><DropdownMenuContent align="end" className="export-menu"><DropdownMenuItem className="export-menu-item" onSelect={()=>window.setTimeout(()=>window.print(),0)}>{lang==="zh"?"导出 PDF":"Export PDF"}</DropdownMenuItem><DropdownMenuItem className="export-menu-item" onSelect={exportExcel}>{lang==="zh"?"导出 Excel":"Export Excel"}</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}<form method="post" action="/access/logout" onSubmit={logout}><button className="icon-button" type="submit" disabled={loggingOut} aria-label={lang==="zh"?"退出登录":"Sign out"} title={lang==="zh"?"退出登录":"Sign out"}>{loggingOut?<RefreshCw size={17} className="spin"/>:<LogOut size={17}/>}</button></form>{logoutError&&<span role="alert" className="sync-status">{lang==="zh"?"退出超时，请重试":"Sign-out failed. Please retry."}</span>}</div></header>
+ <div className="workspace"><div hidden={nav!=="clients"}>{canApiClients&&clientsVisited&&<ApiClientUpdate lang={lang} onLanguage={()=>setLang(lang==="en"?"zh":"en")}/>}</div><div style={{display:nav==="clients"?"none":"contents"}}><header className="topbar"><div className="title-block"><p className="eyebrow">UP OPERATIONS · {isWallet?"UPAY WALLET":"UP BUSINESS"}{isStaging&&<span className="staging-badge">{lang==="zh"?"测试环境":"STAGING"}</span>}</p><h1>{securityNav?securityTitle:<><em>{lang==="zh"?"趋势":"Trend"}</em> {lang==="zh"?"洞察":"Intelligence"}</>}</h1>{!securityNav&&<p className="subtitle">{t.sub}</p>}</div><div className="topbar-actions"><ThemeToggle lang={lang}/>{platformAccess&&<div className="platform-switch" aria-label={lang==="zh"?"平台切换":"Platform switch"}>{includesPlatform(platformAccess,"business")&&<button className={!isWallet?"selected":""} onClick={()=>switchPlatform("business")}>UP Business</button>}{includesPlatform(platformAccess,"wallet")&&<button className={isWallet?"selected":""} onClick={()=>switchPlatform("wallet")}>UPay Wallet</button>}</div>}<button className="language-button" aria-label={lang==="zh"?"切换为英文":"Switch to Chinese"} onClick={()=>setLang(lang==="zh"?"en":"zh")}>{t.language}</button>{syncing&&<span className="sync-status" role="status" aria-live="polite">{lang==="zh"?"正在核对最新数据…":"Checking latest data…"}</span>}<button className="icon-button" aria-label={lang==="zh"?"刷新数据":"Refresh dashboard data"} title={syncFailed?(lang==="zh"?"最新数据暂未核对成功，点击重试；当前保留上次数据":"Latest check failed. Click to retry; previous data is retained."):(lang==="zh"?"重新读取所选平台数据":"Refresh selected platform data")} onClick={()=>{if(securityNav){const page=nav==="accounts"?"accounts":"security";setSecurityRefresh(old=>({...old,[page]:old[page]+1}));}else if(permissionError)window.location.reload();else void syncData(platform,true);}} disabled={!securityNav&&syncing}><RefreshCw size={17} className={syncing?"spin":""}/></button>{canExport&&<DropdownMenu><DropdownMenuTrigger asChild><button className="export-button" type="button" aria-label={lang==="zh"?"选择导出格式":"Choose export format"}><Download size={17}/><span>{lang==="zh"?"导出":"Export"}</span><ChevronDown className="export-chevron" size={14}/></button></DropdownMenuTrigger><DropdownMenuContent align="end" className="export-menu"><DropdownMenuItem className="export-menu-item" onSelect={()=>window.setTimeout(()=>window.print(),0)}>{lang==="zh"?"导出 PDF":"Export PDF"}</DropdownMenuItem><DropdownMenuItem className="export-menu-item" onSelect={exportExcel}>{lang==="zh"?"导出 Excel":"Export Excel"}</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}<form method="post" action="/access/logout" onSubmit={logout}><button className="icon-button" type="submit" disabled={loggingOut} aria-label={lang==="zh"?"退出登录":"Sign out"} title={lang==="zh"?"退出登录":"Sign out"}>{loggingOut?<RefreshCw size={17} className="spin"/>:<LogOut size={17}/>}</button></form>{logoutError&&<span role="alert" className="sync-status">{lang==="zh"?"退出超时，请重试":"Sign-out failed. Please retry."}</span>}</div></header>
  <div hidden={nav!=="security"}>{securityVisited.security&&<SecurityPanel accounts={false} active={nav==="security"} refresh={securityRefresh.security} lang={lang} title={lang==="zh"?"个人安全":"Personal security"}/>}</div>
  <div hidden={nav!=="accounts"}>{canManageAccounts&&securityVisited.accounts&&<SecurityPanel accounts active={nav==="accounts"} refresh={securityRefresh.accounts} lang={lang} title={lang==="zh"?"账号管理":"Accounts"}/>}</div>
- {securityNav ? null : <>
+ {!securityNav&&permissionError&&<p role="alert">{lang==="zh"?"无法读取账号权限，请刷新。":"Unable to load account permissions. Please refresh."}</p>}
+ {securityNav || !platformAccess ? null : <>
  <section className="control-row">
   <div className="filter-controls">
    <label className="filter-field"><span>{t.month}</span><FilterSelect ariaLabel={t.month} value={month} onChange={switchMonth} options={[{value:"all",label:t.allPeriods},...periods.map(p=>({value:p.id,label:lang==="zh"?p.label:new Intl.DateTimeFormat("en-US",{year:"numeric",month:"long"}).format(new Date(`${p.id}-01T00:00:00`))}))]}/></label>

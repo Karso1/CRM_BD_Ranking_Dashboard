@@ -2,11 +2,13 @@ import QRCode from 'qrcode';
 import { randomToken, totp } from './security-crypto';
 import { LOGIN_HISTORY_LIMIT, type AccountView, type Audit, type LoginEvent, type SessionView } from './security-account';
 import { loginPage, privateResponse } from './site-access';
+import type { PlatformAccess } from './platform-access';
 
 export type SecurityLanguage = 'en' | 'zh';
 export const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, x => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[x]!);
 export type AccountDraft = {
   username: string; owner: string; role: 'bd' | 'admin'; active: boolean;
+  platformAccess?: PlatformAccess;
   reportExport: boolean; manageBd: boolean; includeInHouse: boolean; viewApiClients: boolean;
 };
 type PageOptions = { bdOwners?: string[]; bdPicker?: boolean; copyTemporaryPassword?: boolean; reason?: string; createAccount?: boolean; draft?: AccountDraft; reset?: 'password' | 'mfa'; success?: boolean; lang: SecurityLanguage; view?: SessionView | null; csrf?: string; message?: string; cookie?: string; languagePath?: string; panel?: string };
@@ -198,6 +200,10 @@ export function accountsPage(accounts: AccountView[], audit: Audit[], selected: 
       <option value="admin-full" ${role==='admin'&&includeInHouse?'selected':''}>${t('All data, including UPay in-house','全部数据（含 UPay 自营）')}</option>
       </select></label>`
     : '<input type="hidden" name="role" value="bd">';
+  const platformLabels = { both:t('Both platforms','两个平台'), business:'UP Business', wallet:'UPay Wallet' };
+  const platformField = (access: PlatformAccess) => primary ? `<label>${t('Dashboard platforms','可查看的平台')}
+    <select name="platformAccess">${(['wallet','business','both'] as const).map(platform =>
+      `<option value="${platform}"${platform===access?' selected':''}>${platformLabels[platform]}</option>`).join('')}</select></label>` : '';
   const permissionFields = (account?: Pick<AccountDraft, 'reportExport' | 'manageBd' | 'viewApiClients'>) => primary ? `<fieldset>
     <legend>${t('Additional permissions','附加权限')}</legend>
     <label class="check"><input type="checkbox" name="reportExport" value="yes" ${account?.reportExport?'checked':''}>${t('Export reports','允许导出报表')}</label>
@@ -228,6 +234,7 @@ export function accountsPage(accounts: AccountView[], audit: Audit[], selected: 
     return `<tr><td><strong>${escapeHtml(account.username)}</strong></td>
       <td>${account.primary ? t('Primary','主账号') : account.role === 'admin' ? t('Administrator','管理员') : 'BD'}</td>
       <td>${account.includeInHouse ? t('All data, including UPay in-house','全部数据，含 UPay 自营') : account.role === 'admin' ? t('All BDs, excluding UPay in-house','全部 BD，不含 UPay 自营') : escapeHtml(account.owner)}</td>
+      <td>${platformLabels[account.platformAccess]}</td>
       <td>${account.reportExport ? t('Allowed','允许') : '—'}</td>
       <td>${account.viewApiClients ? t('Allowed','允许') : '—'}</td>
       <td>${account.primary ? t('All accounts','所有账号') : account.manageBd ? 'BD' : '—'}</td>
@@ -237,12 +244,12 @@ export function accountsPage(accounts: AccountView[], audit: Audit[], selected: 
   }).join('');
   const create = `${heading}${form('/security/admin/create', `<label>${t('Username','用户名')}
     <input name="username" required maxlength="64" autocomplete="off" value="${escapeHtml(draft?.username ?? '')}"></label>
-    ${accountRole(draft?.role,draft?.includeInHouse)}${scope(draft?.owner)}${permissionFields(draft)}
+    ${accountRole(draft?.role,draft?.includeInHouse)}${platformField(draft?.platformAccess ?? 'wallet')}${scope(draft?.owner)}${permissionFields(draft)}
     ${button(t('Create and generate password','创建并生成临时密码'))}`, options)}`;
   const edit = chosen && editing ? (() => {
     const current = draft ?? chosen;
     const target = `<input type="hidden" name="username" value="${escapeHtml(chosen.username)}">`;
-    const update = form('/security/admin/update', `${target}${accountRole(current.role,current.includeInHouse)}${scope(current.owner)}
+    const update = form('/security/admin/update', `${target}${accountRole(current.role,current.includeInHouse)}${platformField(current.platformAccess ?? chosen.platformAccess)}${scope(current.owner)}
       ${permissionFields(current)}<label class="check"><input type="checkbox" name="active" value="yes" ${current.active ? 'checked' : ''}>${t('Account enabled','启用账号')}</label>
       <small>${t('After saving, this user will need to sign in again.','保存后，对方需要重新登录。')}</small>
       ${button(t('Save permissions','保存权限'))}`, options);
@@ -264,7 +271,7 @@ export function accountsPage(accounts: AccountView[], audit: Audit[], selected: 
       `, {...options,bdPicker:true}, status);
   }
   const log=audit.map(e=>`<tr><td>${date(e.at,options.lang)}</td><td>${escapeHtml(e.actor)}</td><td>${escapeHtml(e.target)}</td><td>${escapeHtml(eventLabel(e.event,options.lang))}${e.reason?`<small>${escapeHtml(e.reason)}</small>`:''}</td></tr>`).join('');
-  const columns = [t('Account','账号'),t('Role','角色'),t('Data scope','数据范围'),
+  const columns = [t('Account','账号'),t('Role','角色'),t('Data scope','数据范围'),t('Platforms','平台'),
     t('Export','导出'),t('API clients','API 客户'),t('Can manage','可管理账号'),t('Status','状态'),'2FA',
     t('Last sign-in (Dubai)','最近登录（迪拜时间）'),t('Actions','操作')];
   if (primary) columns.push(t('Login','登录'));

@@ -27,6 +27,7 @@ export default {
         canManageAccounts: decision?.canManageAccounts === true,
         canApiClients,
         canImportApiClients,
+        platformAccess: decision.platformAccess,
       }));
     }
     const teamLead = principal?.role === "admin" && !principal.primary;

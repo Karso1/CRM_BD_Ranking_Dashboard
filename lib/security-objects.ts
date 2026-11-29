@@ -1,6 +1,6 @@
 import { createPublicKey, verify } from 'node:crypto';
 import { DurableObject } from 'cloudflare:workers';
-import { AccountService, canonicalUsername, LOGIN_HISTORY_LIMIT, SecurityError, type AccountBootstrap, type AccountUpdate, type AccountState, type Audit, type LoginEvent } from './security-account';
+import { AccountService, canonicalUsername, LOGIN_HISTORY_LIMIT, SecurityError, type AccountBootstrap, type AccountDelegate, type AccountUpdate, type AccountState, type Audit, type LoginEvent } from './security-account';
 
 /** Account credentials, factors and sessions are coordinated per account. */
 export class UPaySecurityAccount extends DurableObject<Cloudflare.Env> {
@@ -29,7 +29,7 @@ export class UPaySecurityAccount extends DurableObject<Cloudflare.Env> {
   loginHistory(): LoginEvent[] {
     return this.ctx.storage.sql.exec<LoginEvent>('SELECT at,outcome FROM login_history ORDER BY id DESC LIMIT ?', LOGIN_HISTORY_LIMIT).toArray();
   }
-  create(input: AccountBootstrap, delegate?: string) { return this.service().create(input, delegate); }
+  create(input: AccountBootstrap, delegate?: AccountDelegate) { return this.service().create(input, delegate); }
   login(password: string, agent: string, bootstrap?: AccountBootstrap) { return this.service().login(password, agent, bootstrap); }
   inspect(token: string) { return this.service().inspect(token); }
   verify(token: string, code: string) { return this.service().verify(token, code); }
@@ -41,7 +41,7 @@ export class UPaySecurityAccount extends DurableObject<Cloudflare.Env> {
   assertManager(token: string, requireRecentVerification = true) { return this.service().assertManager(token, requireRecentVerification); }
   disableMfa(token: string, password: string, code: string) { return this.service().disableMfa(token, password, code); }
   revoke(token: string, id: string) { return this.service().revoke(token, id); }
-  adminUpdate(input: AccountUpdate, bootstrap?: AccountBootstrap, delegate?: string) { return this.service().adminUpdate(input, bootstrap, delegate); }
+  adminUpdate(input: AccountUpdate, bootstrap?: AccountBootstrap, delegate?: AccountDelegate) { return this.service().adminUpdate(input, bootstrap, delegate); }
   recoverPrimaryFromDevice(timestamp: string, nonce: string, signature: string, bootstrap: AccountBootstrap) {
     const environment = this.env.SECURITY_ENVIRONMENT === 'production' ? 'production' : 'staging';
     const keys = this.env as Cloudflare.Env & {PRODUCTION_PRIMARY_DEVICE_RECOVERY_PUBLIC_KEY?:string; STAGING_PRIMARY_DEVICE_RECOVERY_PUBLIC_KEY?:string};
@@ -56,7 +56,7 @@ export class UPaySecurityAccount extends DurableObject<Cloudflare.Env> {
     }
     return this.service().recoverPrimaryFromDevice(nonce, Number(timestamp), bootstrap);
   }
-  adminReset(kind: 'password' | 'mfa', bootstrap?: AccountBootstrap, delegate?: string) { return this.service().adminReset(kind, bootstrap, delegate); }
+  adminReset(kind: 'password' | 'mfa', bootstrap?: AccountBootstrap, delegate?: AccountDelegate) { return this.service().adminReset(kind, bootstrap, delegate); }
 }
 
 /** Directory is used only for account administration, never the data-request gate. */

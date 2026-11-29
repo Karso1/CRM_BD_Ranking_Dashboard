@@ -38,6 +38,19 @@ test('TOTP verifies the RFC 6238 SHA1 vector with six-digit truncation',()=>{
  assert.equal(crypto.totpCounter(seed,'000000',59000),null);
  assert.equal(crypto.totpCounter(seed,'94287082',59000),null);
 });
+test('delegated BD management respects the manager’s platform access',()=>{
+ const delegate={username:'wallet-manager',platformAccess:'wallet'};
+ const input={username:'bd',password:'Temporary-password-123',role:'bd',primary:false,owner:'Victor'};
+ const update={role:'bd',owner:'Victor',active:true};
+ const both=fixture().service;
+ both.create(input);
+ assert.throws(()=>both.adminUpdate(update,undefined,delegate),/forbidden/);
+ assert.throws(()=>both.adminReset('password',undefined,delegate),/forbidden/);
+ const wallet=fixture().service;
+ assert.equal(wallet.create({...input,platformAccess:'both'},delegate).platformAccess,'wallet');
+ assert.equal(wallet.adminUpdate({...update,platformAccess:'business'},undefined,delegate).platformAccess,'wallet');
+ assert.ok(wallet.adminReset('password',undefined,delegate).temporary);
+});
 test('legacy administrator password grants only enrollment, then setup rotates the session',()=>{
  const f=enabled();
  assert.equal(f.login.stage,'enroll');assert.equal(f.service.inspect(f.login.token),null);
