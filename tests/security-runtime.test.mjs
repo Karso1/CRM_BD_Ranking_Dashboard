@@ -40,12 +40,14 @@ test('Workers runtime: migration, MFA gates, CSRF, administration, immediate rev
  try{
   const loginPage=await get('/access?lang=en');assert.equal(loginPage.status,200);const loginHtml=await loginPage.text();assert.match(loginHtml,/Welcome to UPay/);assert.doesNotMatch(loginHtml,/UP OPERATIONS · SECURITY|authenticator setup/);
   assert.equal((await get('/api/dashboard')).status,401);
+  assert.equal((await get('/security/accounts/logins?user=upay')).status,303);
   assert.equal((await get('/api/dashboard','__Host-upay_session=v1.old-cookie')).status,401);
   assert.equal((await post('/access/login',{username:'upay',password},null,'https://other.test')).status,403);
   assert.equal((await post('/access/login',{username:'upay',password:'wrong'})).status,401);
   const login=await post('/access/login?lang=en',{username:'upay',password});assert.equal(login.status,303);
   const enrolledCookie=cookie(login);assert.match(login.headers.get('Set-Cookie'),/HttpOnly; Secure; SameSite=Strict/);
   assert.equal((await get('/api/dashboard',enrolledCookie)).status,403);
+  assert.equal((await get('/security/accounts/logins?user=upay',enrolledCookie)).status,403);
   assert.equal((await get('/_next/static/data.js',enrolledCookie)).status,403);
   let page=await (await get('/security?lang=en',enrolledCookie)).text();assert.match(page,/before accessing business data/);
   assert.equal((await post('/security/mfa/start',{},enrolledCookie)).status,403);
@@ -77,6 +79,17 @@ test('Workers runtime: migration, MFA gates, CSRF, administration, immediate rev
   const accounts = await accountsResponse.text();
   assert.match(accounts,/data-panel="light"/);
   assert.match(accounts,/Can manage/);
+  assert.match(accounts,/<th scope="col">Actions<\/th><th scope="col">Login<\/th>/);
+  assert.match(accounts,/Personal security<\/a><\/td><td><a href="\/security\/accounts\/logins\?lang=en&panel=light&user=upay"[^>]*>Details<\/a><\/td>/);
+  const loginHistory = await get('/security/accounts/logins?lang=en&panel=light&user=upay',root);
+  assert.equal(loginHistory.status,200);
+  assert.equal(loginHistory.headers.get('X-Test-Dashboard-Reads'),'0');
+  assert.match(loginHistory.headers.get('Cache-Control'),/no-store/);
+  const history = await loginHistory.text();
+  assert.equal((history.match(/>Success<\/td>/g) || []).length,1);
+  assert.equal((history.match(/>Failed<\/td>/g) || []).length,2);
+  assert.doesNotMatch(history,new RegExp(rootPassword));
+  assert.equal((await get('/security/accounts/logins?user=unknown',root)).status,404);
   assert.doesNotMatch(accounts,/katrina|otheradmin/i);
   assert.doesNotMatch(accounts,new RegExp(rootPassword));
   assert.equal((await post('/access/login',{username:'otheradmin',password:'Other-admin-password-123'})).status,401);
@@ -116,6 +129,7 @@ test('Workers runtime: migration, MFA gates, CSRF, administration, immediate rev
   assert.equal(scoped.viewApiClients,true);
   assert.equal(scoped.canManageAccounts,false);
   assert.equal((await get('/security/accounts',bd)).status,403);
+  assert.equal((await get('/security/accounts/logins?user=newbd',bd)).status,403);
   personal=await (await get('/security',bd)).text();
   assert.equal((await post('/security/admin/create',{...create,csrf:csrf(personal)},bd)).status,403);
   const disabled=await post('/security/admin/update',{csrf:csrf(accounts),username:'newbd',role:'bd',owner:'Katrina'},root);assert.equal(disabled.status,303);
@@ -169,6 +183,13 @@ test('Workers runtime: migration, MFA gates, CSRF, administration, immediate rev
   bd = cookie(await post('/access/login',{username:'newbd',password:'Fixture-personal-password-456'}));
   const adminHtml = await adminAccounts.text();
   assert.match(adminHtml,/newbd/);
+  assert.doesNotMatch(adminHtml,/<th scope="col">Login<\/th>/);
+  assert.doesNotMatch(adminHtml,/Login details/);
+  assert.equal((await get('/security/accounts/logins?user=newbd',updatedAdmin)).status,403);
+  const bdHistory = await (await get('/security/accounts/logins?lang=zh&user=newbd',root)).text();
+  assert.match(bdHistory,/<option value="newbd" selected>/);
+  assert.equal((bdHistory.match(/>成功<\/td>/g) || []).length,3);
+  assert.equal((bdHistory.match(/>失败<\/td>/g) || []).length,1);
   assert.doesNotMatch(adminHtml,/[?&]user=(?:otheradmin|upay)(?:#|")/i);
   assert.equal((await (await get('/api/dashboard',updatedAdmin)).json()).canManageAccounts,true);
   assert.equal((await (await get('/api/dashboard',updatedAdmin)).json()).includeInHouse,false);

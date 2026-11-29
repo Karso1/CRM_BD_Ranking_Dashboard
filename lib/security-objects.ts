@@ -1,21 +1,34 @@
 import { createPublicKey, verify } from 'node:crypto';
 import { DurableObject } from 'cloudflare:workers';
-import { AccountService, canonicalUsername, SecurityError, type AccountBootstrap, type AccountUpdate, type AccountState, type Audit } from './security-account';
+import { AccountService, canonicalUsername, LOGIN_HISTORY_LIMIT, SecurityError, type AccountBootstrap, type AccountUpdate, type AccountState, type Audit, type LoginEvent } from './security-account';
 
 /** Account credentials, factors and sessions are coordinated per account. */
 export class UPaySecurityAccount extends DurableObject<Cloudflare.Env> {
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS account (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)');
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS login_history (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, outcome TEXT NOT NULL CHECK(outcome IN ('success', 'failure')))");
+  }
+  private appendLogin(event: LoginEvent) {
+    const sql = this.ctx.storage.sql;
+    sql.exec('INSERT INTO login_history(at,outcome) VALUES(?,?)', event.at, event.outcome);
+    sql.exec('DELETE FROM login_history WHERE id <= (SELECT MAX(id) FROM login_history) - ?', LOGIN_HISTORY_LIMIT);
   }
   private service() {
     const sql = this.ctx.storage.sql;
     return new AccountService({
       read: () => { const rows = sql.exec<{ value: string }>('SELECT value FROM account WHERE id=1').toArray(); return rows.length ? JSON.parse(rows[0].value) as AccountState : null; },
-      write: value => { sql.exec('INSERT INTO account(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value', JSON.stringify(value)); },
+      write: (value, login) => this.ctx.storage.transactionSync(() => {
+        sql.exec('INSERT INTO account(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value', JSON.stringify(value));
+        if (login) this.appendLogin(login);
+      }),
+      recordLogin: event => this.ctx.storage.transactionSync(() => this.appendLogin(event)),
     }, this.env.DASHBOARD_SESSION_SECRET);
   }
   summary(bootstrap?: AccountBootstrap) { return this.service().summary(bootstrap); }
+  loginHistory(): LoginEvent[] {
+    return this.ctx.storage.sql.exec<LoginEvent>('SELECT at,outcome FROM login_history ORDER BY id DESC LIMIT ?', LOGIN_HISTORY_LIMIT).toArray();
+  }
   create(input: AccountBootstrap, delegate?: string) { return this.service().create(input, delegate); }
   login(password: string, agent: string, bootstrap?: AccountBootstrap) { return this.service().login(password, agent, bootstrap); }
   inspect(token: string) { return this.service().inspect(token); }

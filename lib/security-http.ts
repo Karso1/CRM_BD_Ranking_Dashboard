@@ -1,6 +1,6 @@
 import { type AccountBootstrap, type AccountRole, canonicalUsername, type SessionView } from './security-account';
 import { csrfToken, digest, equal, passwordHash, randomToken } from './security-crypto';
-import { accountsPage, challengePage, enrollmentPage, personalPage, expiredPanel, secureLoginPage, securityMessage, securityPath, temporaryPasswordPage, type AccountDraft, type SecurityLanguage } from './security-pages';
+import { accountsPage, challengePage, enrollmentPage, loginHistoryPage, personalPage, expiredPanel, secureLoginPage, securityMessage, securityPath, temporaryPasswordPage, type AccountDraft, type SecurityLanguage } from './security-pages';
 import { isUpayOwner } from './bd-scope';
 import { privateResponse, trustedSync, type Principal } from './site-access';
 
@@ -244,6 +244,16 @@ export async function securityAccess(request: Request, env: Cloudflare.Env): Pro
       if(!['GET','HEAD'].includes(request.method))return answer(privateResponse(new Response('Method not allowed',{status:405})));
       if(!view)return answer(secureLoginPage(options));
       return answer(view.stage==='challenge'?challengePage(options):redirect(view.stage==='full'?'/':securityPath('/security',lang)));
+    }
+    if(path==='/security/accounts/logins'){
+      if(request.method!=='GET')return answer(privateResponse(new Response('Method not allowed',{status:405})));
+      if(!view||!identity)return answer(panel ? expiredPanel({lang,panel}) : redirect(securityPath('/access',lang)));
+      if(!view.primary||view.stage!=='full')return answer(privateResponse(new Response('Forbidden',{status:403})));
+      const names=[...new Set([...bootstrapAccounts(env).keys(),...await directory(env).list()])].sort();
+      const selected=url.searchParams.get('user')??identity.username;
+      if(!names.includes(selected))return answer(privateResponse(new Response('Not found',{status:404})));
+      const events=await account(env,selected).loginHistory();
+      return answer(loginHistoryPage(names,selected,events,options));
     }
     if(path==='/security'||path==='/security/accounts'){
       if(request.method!=='GET')return answer(privateResponse(new Response('Method not allowed',{status:405})));

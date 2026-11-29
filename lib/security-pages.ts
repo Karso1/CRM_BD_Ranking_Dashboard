@@ -1,6 +1,6 @@
 import QRCode from 'qrcode';
 import { randomToken, totp } from './security-crypto';
-import type { AccountView, Audit, SessionView } from './security-account';
+import { LOGIN_HISTORY_LIMIT, type AccountView, type Audit, type LoginEvent, type SessionView } from './security-account';
 import { loginPage, privateResponse } from './site-access';
 
 export type SecurityLanguage = 'en' | 'zh';
@@ -104,6 +104,9 @@ button[hidden] { display:none; }
 .form-panel details form { margin-top: 12px; }
 .account-actions a { white-space:nowrap; }
 .account-actions .button { margin-top:0; }
+.login-filter { display:flex; flex-wrap:wrap; align-items:end; gap:12px; margin-bottom:16px; }
+.login-filter label { width:min(100%, 320px); margin:0; }
+.login-filter .button { margin:0; }
 body.embedded { background: transparent; }
 .embedded > header, .embedded > main > h1 { display:none; }
 .embedded > main { max-width:none; padding:0; display:flow-root; }
@@ -159,6 +162,29 @@ export function expiredPanel(options: PageOptions): Response {
 }
 const eventNames:Record<string,[string,string]>={ 'account-migrated':['Account migrated','账号迁移'],'password-accepted':['Password verified','密码验证通过'],'mfa-login':['Two-factor sign-in','双重验证登录'],'mfa-enabled':['Authenticator confirmed','验证器绑定完成'],'mfa-enrollment-started':['Authenticator setup started','开始绑定验证器'],'password-changed':['Password changed','修改密码'],'other-sessions-revoked':['Other sessions signed out','退出其他登录会话'],'session-revoked':['Session signed out','退出登录会话'],'recovery-used':['Recovery code used','使用恢复码'],'recovery-regenerated':['Recovery codes regenerated','重新生成恢复码'],'mfa-disabled':['2FA disabled','关闭双重验证'],'account-created':['Account created','创建账号'],'account-updated':['Account permissions/status changed','修改账号权限或状态'],'password-reset':['Temporary password issued','签发临时密码'],'mfa-reset':['Authenticator reset','重置验证器'],'primary-device-recovery':['Primary account recovered from desktop','从桌面恢复主账号'],'admin-verified':['Administrator verified','管理员身份复核']};
 function eventLabel(event:string,lang:SecurityLanguage){return eventNames[event]?.[lang==='zh'?1:0]??event;}
+export function loginHistoryPage(names: string[], selected: string, events: LoginEvent[], options: PageOptions): Response {
+  const path = '/security/accounts/logins';
+  const t = words(options.lang);
+  const title = t('Login details', '登录详情');
+  const choices = names.map(name => `<option value="${escapeHtml(name)}"${name === selected ? ' selected' : ''}>${escapeHtml(name)}</option>`).join('');
+  const formatter = new Intl.DateTimeFormat(options.lang === 'zh' ? 'zh-CN' : 'en-GB', {
+    timeZone: 'Asia/Dubai', dateStyle: 'medium', timeStyle: 'medium',
+  });
+  const rows = events.map(event => `<tr><td>${formatter.format(event.at)}</td><td class="state${event.outcome === 'failure' ? ' off' : ''}">${event.outcome === 'success' ? t('Success', '成功') : t('Failed', '失败')}</td></tr>`).join('');
+  return layout(title, `<section class="panel">
+    <div class="row"><h2>${title}</h2><a href="${pagePath('/security/accounts', options)}">${t('Back to accounts', '返回账号管理')}</a></div>
+    <form method="get" action="${path}" class="login-filter">
+      <input type="hidden" name="lang" value="${options.lang}">
+      ${options.panel ? `<input type="hidden" name="panel" value="${options.panel}">` : ''}
+      <label>${t('Account', '账号')}<select name="user">${choices}</select></label>
+      ${button(t('View history', '查看记录'))}
+    </form>
+    <div class="scroll"><table><thead><tr><th scope="col">${t('Time (Dubai)', '时间（迪拜）')}</th><th scope="col">${t('Result', '结果')}</th></tr></thead>
+    <tbody>${rows || `<tr><td colspan="2">${t('No login events recorded yet.', '暂无登录记录。')}</td></tr>`}</tbody></table></div>
+    <p><small>${t(`Up to ${LOGIN_HISTORY_LIMIT} recent events per account, recorded after this feature was enabled.`, `每个账号保留最近 ${LOGIN_HISTORY_LIMIT} 条记录，从功能上线后开始记录。`)}</small></p>
+  </section>`, {...options, languagePath:path});
+}
+
 export function accountsPage(accounts: AccountView[], audit: Audit[], selected: string, options: PageOptions, status = 200): Response {
   options={...options,languagePath:'/security/accounts'};
   const t=words(options.lang),chosen=accounts.find(a=>a.username===selected),base=pagePath('/security/accounts',options);
@@ -198,6 +224,7 @@ export function accountsPage(accounts: AccountView[], audit: Audit[], selected: 
     const action = account.primary
       ? `<a href="${pagePath('/security',options)}">${t('Personal security','个人安全')}</a>`
       : `<a href="${manage}">${t('Manage','管理')}</a>`;
+    const history = primary ? `<td><a href="${pagePath('/security/accounts/logins',options)}&user=${encodeURIComponent(account.username)}" aria-label="${t('Login details','登录详情')} · ${escapeHtml(account.username)}">${t('Details','详情')}</a></td>` : '';
     return `<tr><td><strong>${escapeHtml(account.username)}</strong></td>
       <td>${account.primary ? t('Primary','主账号') : account.role === 'admin' ? t('Administrator','管理员') : 'BD'}</td>
       <td>${account.includeInHouse ? t('All data, including UPay in-house','全部数据，含 UPay 自营') : account.role === 'admin' ? t('All BDs, excluding UPay in-house','全部 BD，不含 UPay 自营') : escapeHtml(account.owner)}</td>
@@ -206,7 +233,7 @@ export function accountsPage(accounts: AccountView[], audit: Audit[], selected: 
       <td>${account.primary ? t('All accounts','所有账号') : account.manageBd ? 'BD' : '—'}</td>
       <td class="state${account.active ? '' : ' off'}">${account.active ? t('Active','启用') : t('Disabled','停用')}</td>
       <td>${account.mfa ? t('Enabled','已开启') : account.requireMfa ? t('Setup required','待绑定') : '—'}</td>
-      <td>${date(account.lastLoginAt,options.lang)}</td><td class="account-actions">${action}</td></tr>`;
+      <td>${date(account.lastLoginAt,options.lang)}</td><td class="account-actions">${action}</td>${history}</tr>`;
   }).join('');
   const create = `${heading}${form('/security/admin/create', `<label>${t('Username','用户名')}
     <input name="username" required maxlength="64" autocomplete="off" value="${escapeHtml(draft?.username ?? '')}"></label>
@@ -237,12 +264,14 @@ export function accountsPage(accounts: AccountView[], audit: Audit[], selected: 
       `, {...options,bdPicker:true}, status);
   }
   const log=audit.map(e=>`<tr><td>${date(e.at,options.lang)}</td><td>${escapeHtml(e.actor)}</td><td>${escapeHtml(e.target)}</td><td>${escapeHtml(eventLabel(e.event,options.lang))}${e.reason?`<small>${escapeHtml(e.reason)}</small>`:''}</td></tr>`).join('');
+  const columns = [t('Account','账号'),t('Role','角色'),t('Data scope','数据范围'),
+    t('Export','导出'),t('API clients','API 客户'),t('Can manage','可管理账号'),t('Status','状态'),'2FA',
+    t('Last sign-in (Dubai)','最近登录（迪拜时间）'),t('Actions','操作')];
+  if (primary) columns.push(t('Login','登录'));
   return layout(t('Account management','账号管理'), `<section class="panel account-table">
     <div class="row account-actions"><h2>${t('Team accounts','团队账号')}</h2><a class="button" href="${base}&create=1">${t('New account','新增账号')}</a></div>
-    <div class="scroll"><table><thead><tr>${[t('Account','账号'),t('Role','角色'),t('Data scope','数据范围'),
-      t('Export','导出'),t('API clients','API 客户'),t('Can manage','可管理账号'),t('Status','状态'),'2FA',t('Last sign-in (Dubai)','最近登录（迪拜时间）'),
-      t('Actions','操作')].map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead>
-    <tbody>${rows || `<tr><td colspan="10">${t('No accounts to manage.','暂无可管理的账号。')}</td></tr>`}</tbody></table></div></section>
+    <div class="scroll"><table><thead><tr>${columns.map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead>
+    <tbody>${rows || `<tr><td colspan="${columns.length}">${t('No accounts to manage.','暂无可管理的账号。')}</td></tr>`}</tbody></table></div></section>
     ${primary ? `<details class="panel"><summary>${t('Account management history','账号操作记录')}</summary>
       <div class="scroll"><table><thead><tr><th>${t('Time (Dubai)','时间（迪拜）')}</th><th>${t('Actor','操作人')}</th><th>${t('Account','目标账号')}</th><th>${t('Action','操作')}</th></tr></thead>
       <tbody>${log || `<tr><td colspan="4">${t('No activity yet.','暂无操作记录。')}</td></tr>`}</tbody></table></div></details>` : ''}`, options, status);
