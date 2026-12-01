@@ -1,4 +1,4 @@
-const publicWalletBds = new Set(["victor", "katrina", "ruslan", "mike", "patrick", "richard", "marketing", "upay"]);
+const publicWalletBds = new Set(["victor", "katrina", "ruslan", "mike", "patrick", "richard", "julia", "marketing", "upay"]);
 
 const normalized = (value: string) => value.normalize("NFKC").trim().toLowerCase();
 

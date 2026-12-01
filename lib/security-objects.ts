@@ -7,11 +7,13 @@ export class UPaySecurityAccount extends DurableObject<Cloudflare.Env> {
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS account (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)');
-    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS login_history (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, outcome TEXT NOT NULL CHECK(outcome IN ('success', 'failure')))");
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS login_history (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, outcome TEXT NOT NULL CHECK(outcome IN ('success', 'failure')), ip TEXT)");
+    const columns = ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(login_history)').toArray();
+    if (!columns.some(column => column.name === 'ip')) ctx.storage.sql.exec('ALTER TABLE login_history ADD COLUMN ip TEXT');
   }
   private appendLogin(event: LoginEvent) {
     const sql = this.ctx.storage.sql;
-    sql.exec('INSERT INTO login_history(at,outcome) VALUES(?,?)', event.at, event.outcome);
+    sql.exec('INSERT INTO login_history(at,outcome,ip) VALUES(?,?,?)', event.at, event.outcome, event.ip ?? null);
     sql.exec('DELETE FROM login_history WHERE id <= (SELECT MAX(id) FROM login_history) - ?', LOGIN_HISTORY_LIMIT);
   }
   private service() {
@@ -27,16 +29,16 @@ export class UPaySecurityAccount extends DurableObject<Cloudflare.Env> {
   }
   summary(bootstrap?: AccountBootstrap) { return this.service().summary(bootstrap); }
   loginHistory(): LoginEvent[] {
-    return this.ctx.storage.sql.exec<LoginEvent>('SELECT at,outcome FROM login_history ORDER BY id DESC LIMIT ?', LOGIN_HISTORY_LIMIT).toArray();
+    return this.ctx.storage.sql.exec<LoginEvent>('SELECT at,outcome,ip FROM login_history ORDER BY id DESC LIMIT ?', LOGIN_HISTORY_LIMIT).toArray();
   }
   create(input: AccountBootstrap, delegate?: AccountDelegate) { return this.service().create(input, delegate); }
-  login(password: string, agent: string, bootstrap?: AccountBootstrap) { return this.service().login(password, agent, bootstrap); }
+  login(password: string, agent: string, bootstrap?: AccountBootstrap, ip?: string) { return this.service().login(password, agent, bootstrap, ip); }
   inspect(token: string) { return this.service().inspect(token); }
-  verify(token: string, code: string) { return this.service().verify(token, code); }
+  verify(token: string, code: string, ip?: string) { return this.service().verify(token, code, ip); }
   beginMfa(token: string, password: string, code: string) { return this.service().beginMfa(token, password, code); }
   pendingMfa(token: string) { return this.service().pendingMfa(token); }
-  confirmMfa(token: string, code: string) { return this.service().confirmMfa(token, code); }
-  changePassword(token: string, password: string, next: string, code: string) { return this.service().changePassword(token, password, next, code); }
+  confirmMfa(token: string, code: string, ip?: string) { return this.service().confirmMfa(token, code, ip); }
+  changePassword(token: string, password: string, next: string, code: string, ip?: string) { return this.service().changePassword(token, password, next, code, ip); }
   elevate(token: string, password: string, code: string) { return this.service().elevate(token, password, code); }
   assertManager(token: string, requireRecentVerification = true) { return this.service().assertManager(token, requireRecentVerification); }
   disableMfa(token: string, password: string, code: string) { return this.service().disableMfa(token, password, code); }

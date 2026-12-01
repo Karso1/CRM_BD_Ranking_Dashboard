@@ -11,7 +11,7 @@ export type Stage = 'challenge' | 'enroll' | 'change' | 'full';
 type Session = { hash: string; stage: Stage; createdAt: number; expiresAt: number; agent: string; mfaAt: number; elevatedAt: number };
 export type Audit = { at: number; event: string; actor: string; target: string; reason?: string };
 export type LoginOutcome = 'success' | 'failure';
-export type LoginEvent = { at: number; outcome: LoginOutcome };
+export type LoginEvent = { at: number; outcome: LoginOutcome; ip?: string | null };
 export const LOGIN_HISTORY_LIMIT = 200;
 export type AccountState = PermissionFlags & {
   username: string; role: AccountRole; primary: boolean; owner: string; active: boolean; hash: string;
@@ -53,8 +53,8 @@ export class AccountService {
     if (state.enrollment && state.enrollment.expiresAt <= this.now) state.enrollment = null;
     return state;
   }
-  private save(state: AccountState, login?: LoginOutcome): void {
-    this.store.write(state, login ? { at: this.now, outcome: login } : undefined);
+  private save(state: AccountState, login?: LoginOutcome, ip?: string): void {
+    this.store.write(state, login ? { at: this.now, outcome: login, ip } : undefined);
   }
   private record(state: AccountState, event: string, actor = state.username): void {
     state.audit = [{ at: this.now, event, actor, target: state.username }, ...state.audit].slice(0, 100);
@@ -63,8 +63,8 @@ export class AccountService {
     return { platformAccess: state.primary ? 'both' : state.platformAccess ?? 'both', username: state.username, role: state.role, primary: state.primary, owner: state.owner, active: state.active, mfa: !!state.seed, requireMfa: state.requireMfa, mustChange: state.mustChange, lastLoginAt: state.lastLoginAt, reportExport: state.primary || state.reportExport === true, viewApiClients: state.primary || state.viewApiClients === true, includeInHouse: state.primary || (state.role === 'admin' && state.includeInHouse === true), manageBd: state.primary || (state.role === 'admin' && state.manageBd === true) };
   }
   private limit(state: AccountState): void { if (state.failures.length >= 5) throw new SecurityError('limited'); }
-  private failure(state: AccountState, code = 'credentials', duringLogin = false): never {
-    state.failures.push(this.now); this.save(state, duringLogin ? 'failure' : undefined); throw new SecurityError(code);
+  private failure(state: AccountState, code = 'credentials', duringLogin = false, ip?: string): never {
+    state.failures.push(this.now); this.save(state, duringLogin ? 'failure' : undefined, ip); throw new SecurityError(code);
   }
   private factor(state: AccountState, supplied: string): boolean {
     this.limit(state);
@@ -95,11 +95,11 @@ export class AccountService {
   private needsCode(state: AccountState, session: Session): boolean {
     return Boolean(state.seed && !(session.stage === 'change' && session.mfaAt > this.now - 5 * 60_000));
   }
-  private reauthenticate(state: AccountState, token: string, password: string, code: string): Session {
+  private reauthenticate(state: AccountState, token: string, password: string, code: string, ip?: string): Session {
     const session = this.session(state, token);
     this.limit(state);
-    if (!passwordMatches(password, state.hash)) this.failure(state, 'credentials', session.stage === 'change');
-    if (this.needsCode(state, session) && !this.factor(state, code)) this.failure(state, 'code', session.stage === 'change');
+    if (!passwordMatches(password, state.hash)) this.failure(state, 'credentials', session.stage === 'change', ip);
+    if (this.needsCode(state, session) && !this.factor(state, code)) this.failure(state, 'code', session.stage === 'change', ip);
     if (state.seed) session.mfaAt = this.now;
     state.failures = [];
     return session;
@@ -121,18 +121,18 @@ export class AccountService {
     if (delegate && (input.role !== 'bd' || input.reportExport || input.manageBd || input.includeInHouse || input.viewApiClients)) throw new SecurityError('forbidden');
     const state = this.initialize({ ...input, primary: false, platformAccess: delegate?.platformAccess ?? input.platformAccess }, true); this.record(state, 'account-created', delegate?.username ?? 'upay'); this.save(state); return this.view(state);
   }
-  login(password: string, agent: string, bootstrap?: AccountBootstrap) {
+  login(password: string, agent: string, bootstrap?: AccountBootstrap, ip?: string) {
     let state = this.store.read();
     if (!state) {
       if (!bootstrap) throw new SecurityError('credentials');
       if (!equal(password, bootstrap.password)) {
-        this.store.recordLogin?.({ at: this.now, outcome: 'failure' });
+        this.store.recordLogin?.({ at: this.now, outcome: 'failure', ip });
         throw new SecurityError('credentials');
       }
       state = this.initialize(bootstrap); this.record(state, 'account-migrated');
     } else state = this.state();
     this.limit(state);
-    if (!state.active || (state.temporaryExpiresAt && state.temporaryExpiresAt <= this.now) || !passwordMatches(password, state.hash)) this.failure(state, 'credentials', true);
+    if (!state.active || (state.temporaryExpiresAt && state.temporaryExpiresAt <= this.now) || !passwordMatches(password, state.hash)) this.failure(state, 'credentials', true, ip);
     // Older staging accounts may already have 2FA but still use their original password.
     if (state.role === 'admin' && bootstrap && state.initialPasswordChanged === undefined && !state.mustChange) {
       state.initialPasswordChanged = !equal(password, bootstrap.password);
@@ -142,7 +142,7 @@ export class AccountService {
     const stage = this.afterPassword(state);
     if (stage === 'full') state.failures = [];
     const result = this.issue(state, stage, agent); this.record(state, 'password-accepted');
-    this.save(state, result.stage === 'full' ? 'success' : undefined);
+    this.save(state, result.stage === 'full' ? 'success' : undefined, ip);
     return result;
   }
   inspect(token: string): SessionView | null {
@@ -152,13 +152,13 @@ export class AccountService {
         sessions: state.sessions.filter(s => s.stage === 'full').map(s => ({ id: s.hash, agent: s.agent, createdAt: s.createdAt, current: s.hash === session.hash })), audit: state.audit };
     } catch (error) { if (error instanceof SecurityError) return null; throw error; }
   }
-  verify(token: string, code: string) {
+  verify(token: string, code: string, ip?: string) {
     const state = this.state(), session = this.session(state, token);
     if (session.stage !== 'challenge') throw new SecurityError('session');
-    if (!this.factor(state, code)) this.failure(state, 'code', true);
+    if (!this.factor(state, code)) this.failure(state, 'code', true, ip);
     state.failures = []; state.sessions = state.sessions.filter(s => s.hash !== session.hash);
     const result = this.issue(state, this.afterMfa(state), session.agent, this.now); this.record(state, 'mfa-login');
-    this.save(state, result.stage === 'full' ? 'success' : undefined);
+    this.save(state, result.stage === 'full' ? 'success' : undefined, ip);
     return result;
   }
   beginMfa(token: string, password: string, code: string) {
@@ -173,28 +173,28 @@ export class AccountService {
     if(!pending||pending.session!==session.hash)throw new SecurityError('enrollment');
     return decryptSeed(pending.seed,this.master,state.username);
   }
-  confirmMfa(token: string, code: string) {
+  confirmMfa(token: string, code: string, ip?: string) {
     const state = this.state(), session = this.session(state, token), pending = state.enrollment;
     this.limit(state);
     if (!pending || pending.session !== session.hash) throw new SecurityError('enrollment');
     const counter = totpCounter(decryptSeed(pending.seed, this.master, state.username), code.trim(), this.now);
-    if (counter === null) this.failure(state, 'code', session.stage === 'enroll');
+    if (counter === null) this.failure(state, 'code', session.stage === 'enroll', ip);
     state.seed = pending.seed; state.lastCounter = counter;
     state.enrollment = null; state.sessions = []; state.failures = [];
     const result = this.issue(state, this.afterMfa(state), session.agent, this.now); this.record(state, 'mfa-enabled');
-    this.save(state, session.stage === 'enroll' && result.stage === 'full' ? 'success' : undefined);
+    this.save(state, session.stage === 'enroll' && result.stage === 'full' ? 'success' : undefined, ip);
     return result;
   }
-  changePassword(token: string, password: string, next: string, code: string) {
+  changePassword(token: string, password: string, next: string, code: string, ip?: string) {
     validPassword(next);
     const state = this.state(), session = this.session(state, token);
     if (session.stage !== 'full' && session.stage !== 'change') throw new SecurityError('session');
-    this.reauthenticate(state, token, password, code);
+    this.reauthenticate(state, token, password, code, ip);
     if (passwordMatches(next, state.hash)) throw new SecurityError('password-same');
     state.hash = passwordHash(next); state.mustChange = false; state.initialPasswordChanged = true; state.temporaryExpiresAt = 0; state.sessions = []; state.enrollment = null;
     const result = this.issue(state, state.requireMfa && !state.seed ? 'enroll' : 'full', session.agent, session.mfaAt);
     this.record(state, 'password-changed');
-    this.save(state, session.stage === 'change' && result.stage === 'full' ? 'success' : undefined);
+    this.save(state, session.stage === 'change' && result.stage === 'full' ? 'success' : undefined, ip);
     return result;
   }
   elevate(token: string, password: string, code: string) {

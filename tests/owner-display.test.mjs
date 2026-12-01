@@ -9,7 +9,7 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync(new URL('../lib/owner-disp
 
 test('UPW keeps only official BDs as owners in both environments',()=>{
  for(const name of ['NADIA','Daniel','Luke'])assert.equal(exports.displayedOwner('wallet',name), 'UPay');
- for(const name of ['Victor','Katrina','Ruslan','Mike','Patrick','Richard','Marketing'])assert.equal(exports.displayedOwner('wallet',name).toLowerCase(),name.toLowerCase());
+ for(const name of ['Victor','Katrina','Ruslan','Mike','Patrick','Richard','Julia','Marketing'])assert.equal(exports.displayedOwner('wallet',name).toLowerCase(),name.toLowerCase());
  assert.equal(exports.displayedOwner('wallet','Internal','UPay · Sam'),'UPay');
 });
 

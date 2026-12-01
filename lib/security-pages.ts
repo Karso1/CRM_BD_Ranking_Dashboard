@@ -172,7 +172,7 @@ export function loginHistoryPage(names: string[], selected: string, events: Logi
   const formatter = new Intl.DateTimeFormat(options.lang === 'zh' ? 'zh-CN' : 'en-GB', {
     timeZone: 'Asia/Dubai', dateStyle: 'medium', timeStyle: 'medium',
   });
-  const rows = events.map(event => `<tr><td>${formatter.format(event.at)}</td><td class="state${event.outcome === 'failure' ? ' off' : ''}">${event.outcome === 'success' ? t('Success', '成功') : t('Failed', '失败')}</td></tr>`).join('');
+  const rows = events.map(event => `<tr><td>${formatter.format(event.at)}</td><td class="state${event.outcome === 'failure' ? ' off' : ''}">${event.outcome === 'success' ? t('Success', '成功') : t('Failed', '失败')}</td><td>${escapeHtml(event.ip ?? '—')}</td></tr>`).join('');
   return layout(title, `<section class="panel">
     <div class="row"><h2>${title}</h2><a href="${pagePath('/security/accounts', options)}">${t('Back to accounts', '返回账号管理')}</a></div>
     <form method="get" action="${path}" class="login-filter">
@@ -181,8 +181,8 @@ export function loginHistoryPage(names: string[], selected: string, events: Logi
       <label>${t('Account', '账号')}<select name="user">${choices}</select></label>
       ${button(t('View history', '查看记录'))}
     </form>
-    <div class="scroll"><table><thead><tr><th scope="col">${t('Time (Dubai)', '时间（迪拜）')}</th><th scope="col">${t('Result', '结果')}</th></tr></thead>
-    <tbody>${rows || `<tr><td colspan="2">${t('No login events recorded yet.', '暂无登录记录。')}</td></tr>`}</tbody></table></div>
+    <div class="scroll"><table><thead><tr><th scope="col">${t('Time (Dubai)', '时间（迪拜）')}</th><th scope="col">${t('Result', '结果')}</th><th scope="col">${t('IP address', 'IP 地址')}</th></tr></thead>
+    <tbody>${rows || `<tr><td colspan="3">${t('No login events recorded yet.', '暂无登录记录。')}</td></tr>`}</tbody></table></div>
     <p><small>${t(`Up to ${LOGIN_HISTORY_LIMIT} recent events per account, recorded after this feature was enabled.`, `每个账号保留最近 ${LOGIN_HISTORY_LIMIT} 条记录，从功能上线后开始记录。`)}</small></p>
   </section>`, {...options, languagePath:path});
 }

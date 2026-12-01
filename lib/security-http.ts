@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { type AccountBootstrap, type AccountRole, canonicalUsername, type SessionView } from './security-account';
 import { csrfToken, digest, equal, passwordHash, randomToken } from './security-crypto';
 import { accountsPage, challengePage, enrollmentPage, loginHistoryPage, personalPage, expiredPanel, secureLoginPage, securityMessage, securityPath, temporaryPasswordPage, type AccountDraft, type SecurityLanguage } from './security-pages';
@@ -140,6 +141,8 @@ export async function securityAccess(request: Request, env: Cloudflare.Env): Pro
         return answer(redirect(securityPath('/access',lang),`${SECURITY_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`));
       }
       const input=formData=await fields(request),get=(name:string)=>input.get(name)??'';
+      const connectingIp = request.headers.get('CF-Connecting-IP') ?? '';
+      const ip = isIP(connectingIp) ? connectingIp : undefined;
       if(path==='/access/login'){
         if(!env.LOGIN_RATE_LIMITER||(await env.LOGIN_RATE_LIMITER.limit({key:request.headers.get('CF-Connecting-IP')??'unknown'})).success!==true)return answer(secureLoginPage({...options,message:securityMessage('limited',lang)},429));
         const password=get('password');
@@ -147,14 +150,14 @@ export async function securityAccess(request: Request, env: Cloudflare.Env): Pro
         let username:string;try{username=canonicalUsername(get('username'));}catch{return answer(secureLoginPage({...options,message:securityMessage('credentials',lang)},401));}
         const legacy=bootstrapAccounts(env).get(username);
         if(!legacy&&!(await directory(env).exists(username))){passwordHash(password);return answer(secureLoginPage({...options,message:securityMessage('credentials',lang)},401));}
-        const session=await account(env,username).login(password,request.headers.get('User-Agent')??'',legacy);
+        const session=await account(env,username).login(password,request.headers.get('User-Agent')??'',legacy,ip);
         return answer(redirect(session.stage==='full'?'/':securityPath(session.stage==='challenge'?'/access':'/security',lang),cookie(username,session.token,session.expiresAt)));
       }
       if(!identity||!view)return answer(panel ? expiredPanel({lang,panel}) : redirect(securityPath('/access',lang)));
       if(!equal(get('csrf'),options.csrf))throw new Error('csrf');
       const own=account(env,identity.username);
       if(path==='/security/verify'){
-        const result=await own.verify(identity.token,get('code'));
+        const result=await own.verify(identity.token,get('code'),ip);
         return answer(redirect(result.stage==='full'?'/':securityPath('/security',lang),cookie(identity.username,result.token,result.expiresAt)));
       }
       if(path==='/security/mfa/start'){
@@ -162,14 +165,14 @@ export async function securityAccess(request: Request, env: Cloudflare.Env): Pro
         return answer(await enrollmentPage(setup.seed,options));
       }
       if(path==='/security/mfa/confirm'){
-        const result=await own.confirmMfa(identity.token,get('code'));
+        const result=await own.confirmMfa(identity.token,get('code'),ip);
         const destination = result.stage === 'change' ? securityPath('/security',lang)
           : panel || view.stage === 'full' ? securityPath('/security',lang) : '/';
         return answer(redirect(destination,cookie(identity.username,result.token,result.expiresAt)));
       }
       if(path==='/security/password'){
         if(get('next')!==get('confirm'))throw new Error('password-confirm');
-        const result=await own.changePassword(identity.token,get('password'),get('next'),get('code'));
+        const result=await own.changePassword(identity.token,get('password'),get('next'),get('code'),ip);
         const destination = result.stage === 'enroll' ? securityPath('/security',lang)
           : view.stage === 'change' ? '/' : securityPath('/security',lang)+'&saved=1';
         return answer(redirect(destination,cookie(identity.username,result.token,result.expiresAt)));
