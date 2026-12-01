@@ -6,9 +6,30 @@ import ts from 'typescript';
 const exports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync('lib/reporting-period.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,Intl,Date,Error});
 const p=(id,end)=>({id,start:id+'-01',end,daily:[{date:end}]});
 test('current month wins over future target-only month',()=>{
- const november=p('2026-11','2026-11-08');const rows=[p('2026-10','2026-10-31'),november,p('2026-12','2026-12-01')];
+ const november=p('2026-11','2026-11-08');const rows=[p('2026-10','2026-10-31'),november,{...p('2026-12','2026-12-01'),daily:[]}];
  assert.equal(exports.defaultReportingPeriod(rows,'2026-11-09'),november);
  assert.equal(exports.reportingEnd(november,'2026-11-09'),'2026-11-08');
+});
+test('at month rollover, stay on November until the first December daily report is published',()=>{
+ const november=p('2026-11','2026-11-30');
+ const decemberTargets={...p('2026-12','2026-12-01'),daily:[]};
+ const today='2026-12-01';
+ const before=exports.defaultReportingPeriod([decemberTargets,november],today);
+ assert.equal(before,november);
+ assert.equal(exports.reportingEnd(before,today),'2026-11-30');
+ const decemberReport={...decemberTargets,daily:[{date:'2026-12-01',details:[]}]};
+ const after=exports.defaultReportingPeriod([november,decemberReport],today);
+ assert.equal(after,decemberReport);
+ assert.equal(exports.reportingEnd(after,today),'2026-12-01');
+});
+test('a future daily report cannot move the default month forward',()=>{
+ const november=p('2026-11','2026-11-30');
+ assert.equal(exports.defaultReportingPeriod([november,p('2026-12','2026-12-02')],'2026-12-01'),november);
+});
+test('fall back to the latest eligible month when every month only has targets',()=>{
+ const november={...p('2026-11','2026-11-01'),daily:[]};
+ const december={...p('2026-12','2026-12-01'),daily:[]};
+ assert.equal(exports.defaultReportingPeriod([november,december],'2026-12-01'),december);
 });
 test('when current month is absent, choose latest available past month',()=>assert.equal(exports.defaultReportingPeriod([p('2026-09','2026-09-30'),p('2026-12','2026-12-01')],'2026-11-09').id,'2026-09'));
 test('future daily points cannot become the default cutoff',()=>assert.equal(exports.reportingEnd({start:'2026-11-01',end:'2026-12-01',daily:[{date:'2026-11-08'},{date:'2026-12-01'}]},'2026-11-09'),'2026-11-08'));

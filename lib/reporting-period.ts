@@ -1,17 +1,27 @@
-/** Ignore future target-only months when selecting the default reporting period. */
+/** Use each platform's reporting timezone for date cutoffs. */
 export function reportingDate(platform:'business'|'wallet',now=new Date()):string {
  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:platform==='wallet'?'Asia/Shanghai':'UTC',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now);
  const field=(type:string)=>parts.find(p=>p.type===type)!.value;
  return `${field('year')}-${field('month')}-${field('day')}`;
 }
-export function defaultReportingPeriod<T extends {id:string;start:string;end:string;daily?:{date:string}[]}>(periods:T[],today:string):T {
+type ReportingPeriod = {start:string;end:string;daily?:{date:string}[]};
+
+/** Monthly targets can appear before a month has any published daily data. */
+export function defaultReportingPeriod<T extends ReportingPeriod & {id:string}>(periods:T[],today:string):T {
  if(!periods.length)throw new Error('No reporting periods');
- const eligible=periods.filter(p=>p.id<=today.slice(0,7)).sort((a,b)=>a.id.localeCompare(b.id));
- return eligible.find(p=>p.id===today.slice(0,7))??eligible.at(-1)??periods[0];
+ const month=today.slice(0,7);
+ const eligible=periods.filter(p=>p.id<=month).sort((a,b)=>b.id.localeCompare(a.id));
+ return eligible.find(p=>latestDailyDate(p,today)!==undefined)??eligible[0]??periods[0];
 }
-export function reportingEnd(period:{start:string;end:string;daily?:{date:string}[]},today:string):string {
- const dates=(period.daily??[]).map(r=>r.date).filter(d=>d>=period.start&&d<=today).sort();
- return dates.at(-1)??(period.end<today?period.end:today);
+function latestDailyDate(period:ReportingPeriod,today:string):string|undefined {
+ let latest:string|undefined;
+ for(const {date} of period.daily??[]){
+  if(date>=period.start&&date<=today&&(latest===undefined||date>latest))latest=date;
+ }
+ return latest;
+}
+export function reportingEnd(period:ReportingPeriod,today:string):string {
+ return latestDailyDate(period,today)??(period.end<today?period.end:today);
 }
 
 /** Date-only reports count calendar days, independent of the viewer's DST zone. */
