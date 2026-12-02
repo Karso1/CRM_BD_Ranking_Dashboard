@@ -112,7 +112,7 @@ export class AccountService {
   private initialize(input: AccountBootstrap, temporary = false): AccountState {
     if (this.store.read()) throw new SecurityError('exists');
     return { username: canonicalUsername(input.username), role: input.role, primary: input.primary, owner: input.role === 'bd' ? input.owner : '', active: true,
-      hash: passwordHash(input.password), mustChange: temporary || input.role === 'admin', temporaryExpiresAt: temporary ? this.now + 86400_000 : 0,
+      hash: passwordHash(input.password), mustChange: temporary || input.role === 'admin', temporaryExpiresAt: 0,
       platformAccess: input.platformAccess ?? 'both', reportExport: input.reportExport === true, viewApiClients: input.viewApiClients === true, includeInHouse: input.role === 'admin' && input.includeInHouse === true, manageBd: input.role === 'admin' && input.manageBd === true,
       requireMfa: input.role === 'admin', seed: null, lastCounter: -1, enrollment: null, sessions: [], failures: [], audit: [], lastLoginAt: 0 };
   }
@@ -267,7 +267,7 @@ export class AccountService {
     if (state.primary) throw new SecurityError('primary-protected');
     if (delegate && (state.role !== 'bd' || !includesPlatform(delegate.platformAccess, this.view(state).platformAccess))) throw new SecurityError('forbidden');
     state.sessions = []; state.enrollment = null; let temporary = '';
-    if (kind === 'password') { temporary = randomToken(); state.hash = passwordHash(temporary); state.mustChange = true; state.temporaryExpiresAt = this.now + 86400_000; }
+    if (kind === 'password') { temporary = randomToken(); state.hash = passwordHash(temporary); state.mustChange = true; state.temporaryExpiresAt = 0; }
     else { state.seed = null; state.lastCounter = -1; }
     state.failures = []; this.record(state, kind === 'password' ? 'password-reset' : 'mfa-reset', delegate?.username ?? 'upay'); this.save(state); return { temporary };
   }

@@ -126,7 +126,7 @@ Code rollback does not roll back Sheets, KV or account state. Back up sources, r
 
 `worker.ts` runs `securityAccess` before serving assets, pages or data APIs. Each account has a SQLite-backed Durable Object; the directory stores names and audit entries. Passwords use salted scrypt, authenticator seeds use account-bound authenticated encryption, and cookies use Secure, HttpOnly and SameSite=Strict. POST requests additionally enforce same-origin and CSRF. TOTP includes replay checks, failure limits and session-stage gates.
 
-First administrator sign-in migrates existing credentials → enrolls a TOTP authenticator → changes the initial password → opens the dashboard. Newly created accounts receive random temporary passwords valid for 24 hours. Password/status/permission resets revoke relevant old sessions. Staging accounts and passwords are not copied to production.
+First administrator sign-in migrates existing credentials → enrolls a TOTP authenticator → changes the initial password → opens the dashboard. Random temporary passwords issued for team account creation or reset remain valid until the owner changes the password or an administrator resets it again. Passwords already issued with an expiry still honor it. Password/status/permission resets revoke relevant old sessions. Staging accounts and passwords are not copied to production.
 
 | Permission | Effect |
 | --- | --- |

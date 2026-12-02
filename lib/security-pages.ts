@@ -291,6 +291,6 @@ function copyPasswordControl(t: ReturnType<typeof words>) {
 }
 export function temporaryPasswordPage(username: string, password: string, options: PageOptions): Response {
   const t=words(options.lang);
-  return layout(t('Save the temporary password','保存临时密码'),`<section class="panel narrow"><p>${t('Account','账号')}：<strong>${escapeHtml(username)}</strong></p><p>${t('Visible only here. Expires in 24 hours.','离开此页后无法再次查看。24 小时内有效。')}</p><pre data-temporary-password>${escapeHtml(password)}</pre>
+  return layout(t('Save the temporary password','保存临时密码'),`<section class="panel narrow"><p>${t('Account','账号')}：<strong>${escapeHtml(username)}</strong></p><p>${t('Visible only here. Valid until the account owner changes it or an administrator resets it.','离开此页后无法再次查看。账号本人改密或管理员再次重置前有效。')}</p><pre data-temporary-password>${escapeHtml(password)}</pre>
     ${copyPasswordControl(t)}<p>${t('Share privately with the account owner. They will set a new password at first sign-in.','请私下发给账号本人。对方首次登录时会设置新密码。')}</p><a class="button" href="${pagePath('/security/accounts',options)}">${t('Back to accounts','返回账号管理')}</a></section>`,{...options,copyTemporaryPassword:true});
 }
