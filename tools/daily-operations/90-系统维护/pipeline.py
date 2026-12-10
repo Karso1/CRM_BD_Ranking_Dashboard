@@ -101,6 +101,10 @@ def validated_staging(platform: str) -> dict:
     required = {f"{field}_daily_metrics.csv", f"{field}_monthly_targets.csv", "agent_profiles.json"}
     if not required.issubset(hashes) or hashes != receipt.get("outputs"):
         raise ValueError("测试输出在验收后发生变化，请重新运行测试程序。")
+    formal = staging["formal"]
+    mapping = mapping_workbook(formal / "total data") if platform == "upw" else upb_mapping_file(formal)
+    if receipt.get("mapping_sha256") != hashlib.sha256(mapping.read_bytes()).hexdigest():
+        raise ValueError("BD／代理关系配置与已验收批次不一致，请重新运行测试更新；仅重新核验不会读取新表。")
     return staging
 
 
@@ -123,8 +127,7 @@ def plan(platform: str, environment: str, workspace: Path = WORKSPACE, *, resolv
             "--mapping-workbook", str(mapping), "--config", str(code / "config.json"), "--output-dir", str(output)]
         sync = python + [str(code / "sync_wallet_dashboard.py"), "--csv", str(output / "wallet_daily_metrics.csv")]
     else:
-        # Verify/promote use existing calculated output, so they must remain
-        # usable when raw Excel is moved, unavailable, or being edited.
+        # Verify uses existing output. Promotion validates the original mapping separately.
         formal_mapping = upb_mapping_file(formal) if resolve_inputs else None
         mapping = inputs / "BD代理关系目标" / formal_mapping.name if formal_mapping else None
         cache = code / "cache/staging/fred_usd_hkd_daily.csv" if staging else production / "cache/fred_usd_hkd_daily.csv"
@@ -230,6 +233,8 @@ def main() -> int:
                     # Owner has authorized staging updates with real aggregate data.
                     print("[1/3] 更新测试输入副本…", flush=True)
                     prepare(args.platform, confirm_public_real_data=True)
+                if args.mode == "run" and args.environment == "staging":
+                    summary["mapping_sha256"] = hashlib.sha256(execution["mapping"].read_bytes()).hexdigest()
                 execute(execution["calculate"], "[2/3] 计算数据", log)
                 export_profiles(execution["mapping"], args.platform, execution["output"])
             if summary["code_version"] != code_version(args.platform):

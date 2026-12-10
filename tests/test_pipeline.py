@@ -66,6 +66,7 @@ class PipelineTests(unittest.TestCase):
         (output / "agent_profiles.json").write_text('[{"name":"Example"}]')
         settings = directory / "settings.json"
         settings.write_text("{}")
+        (directory / "mapping.xlsx").write_text("fixture mapping")
         execution = {"output": output, "settings": settings, "mapping": directory / "mapping.xlsx",
             "calculate": ["calculate"], "sync": ["sync"]}
         def execute(command, _label, _log):
@@ -152,11 +153,16 @@ class PipelineTests(unittest.TestCase):
             for name in ("business_daily_metrics.csv", "business_monthly_targets.csv"):
                 (output / name).write_text("fixture")
             (output / "agent_profiles.json").write_text(json.dumps([{"name":"fixture","owner":"UPay","type":"代理商","email":"","cooperationStart":""}]))
+            mapping = output / "fixture.xlsx"
+            mapping.write_text("fixture mapping")
             receipt = {"environment": "staging", "mode": "run", "status": "verified", "code_version": "tested",
-                "outputs": pipeline.output_hashes(output)}
+                "outputs": pipeline.output_hashes(output), "mapping_sha256": pipeline.hashlib.sha256(mapping.read_bytes()).hexdigest()}
             (output / "last_success.json").write_text(json.dumps(receipt))
-            with patch.object(pipeline, "plan", return_value={"output": output}), patch.object(pipeline, "code_version", return_value="tested"):
+            with patch.object(pipeline, "plan", return_value={"output": output, "formal": output}), patch.object(pipeline, "code_version", return_value="tested"), patch.object(pipeline, "upb_mapping_file", return_value=mapping):
                 self.assertEqual(pipeline.validated_staging("upb")["output"], output)
+                mapping.write_text("updated mapping")
+                with self.assertRaisesRegex(ValueError, "配置与已验收批次不一致"):
+                    pipeline.validated_staging("upb")
                 (output / "business_daily_metrics.csv").write_text("changed")
                 with self.assertRaisesRegex(ValueError, "输出在验收后发生变化"):
                     pipeline.validated_staging("upb")
