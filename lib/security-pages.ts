@@ -9,7 +9,7 @@ export const escapeHtml = (value: unknown) => String(value ?? '').replace(/[&<>"
 export type AccountDraft = {
   username: string; owner: string; role: 'bd' | 'admin'; active: boolean;
   platformAccess?: PlatformAccess;
-  reportExport: boolean; manageBd: boolean; includeInHouse: boolean; viewApiClients: boolean;
+  reportExport: boolean; manageBd: boolean; includeInHouse: boolean; viewLifecycle: boolean; viewApiClients: boolean;
 };
 type PageOptions = { bdOwners?: string[]; bdPicker?: boolean; copyTemporaryPassword?: boolean; reason?: string; createAccount?: boolean; draft?: AccountDraft; reset?: 'password' | 'mfa'; success?: boolean; lang: SecurityLanguage; view?: SessionView | null; csrf?: string; message?: string; cookie?: string; languagePath?: string; panel?: string };
 function pagePath(path: string, options: PageOptions) {
@@ -204,10 +204,11 @@ export function accountsPage(accounts: AccountView[], audit: Audit[], selected: 
   const platformField = (access: PlatformAccess) => primary ? `<label>${t('Dashboard platforms','可查看的平台')}
     <select name="platformAccess">${(['wallet','business','both'] as const).map(platform =>
       `<option value="${platform}"${platform===access?' selected':''}>${platformLabels[platform]}</option>`).join('')}</select></label>` : '';
-  const permissionFields = (account?: Pick<AccountDraft, 'reportExport' | 'manageBd' | 'viewApiClients'>) => primary ? `<fieldset>
+  const permissionFields = (account?: Pick<AccountDraft, 'reportExport' | 'manageBd' | 'viewLifecycle' | 'viewApiClients'>) => primary ? `<fieldset>
     <legend>${t('Additional permissions','附加权限')}</legend>
     <label class="check"><input type="checkbox" name="reportExport" value="yes" ${account?.reportExport?'checked':''}>${t('Export reports','允许导出报表')}</label>
     <label class="check"><input type="checkbox" name="viewApiClients" value="yes" ${account?.viewApiClients?'checked':''}>${t('View API client update','查看 API 客户更新')}</label>
+    <label class="check"><input type="checkbox" name="viewLifecycle" value="yes" ${account?.viewLifecycle?'checked':''}>${t('View user lifecycle (all UPW users)','查看用户生命周期（全部 UPW 用户）')}</label>
     <label class="check manager-field"><input type="checkbox" name="manageBd" value="yes" ${account?.manageBd?'checked':''}>${t('Manage BD accounts','允许管理 BD 账号')}</label>
   </fieldset>` : '';
   const scope = (owner = '') => `<label class="bd-field">${t('Assigned BD','绑定 BD')}

@@ -8,7 +8,7 @@ The system has three parts: **local acquisition/calculation, controlled data pub
 
 ## Shipped capabilities
 
-- UPB missing-day detection, five daily export sources, large-export splitting, refreshed successful manual-card mapping snapshots, validation and installation.
+- UPB missing-day detection, six daily sources, including four consumption channels, large-export splitting, refreshed successful manual-card mapping snapshots, validation and installation.
 - UPW exports cards, daily transactions and relationship segments through the existing signed-in Chrome. Local import validates, backs up, merges UID deltas and updates coverage.
 - Fast and full calculation modes for both platforms; independent staging/production resources; production publication reuses accepted outputs.
 - Month/range/BD filters, trends, contribution, agent/API rankings, profiles, activity and permission-controlled exports. All-history defaults to the available range beginning 2026-01-01.
@@ -61,6 +61,7 @@ These are the **implemented rules**, not a proposed future specification. An exp
 | UPB manual cards | Full activation/binding/opening-success snapshot | Card-to-agent mapping only, not daily opening counts; zero-fee cards can still contribute mappings |
 | UPB recharge | Exported by creation time | Successful status, recharge amount and creation date; **not yet actual-paid amount plus update time** |
 | UPB transactions | Passto/Reap exported by update time; STX by transaction time; main-order filter | All channels currently aggregate by the row's transaction time. Compatible statuses include settled, authorization-success, completed and success; supported business types include purchases, cash withdrawals, refunds and redemptions. Flows net and deduplicate using status priority; **not settled purchases only** |
+| UPB Photon | Main orders exported by UTC+0 update time | Report by update time. Include settled purchases using the USD transaction amount and deduplicate by main order ID. |
 | UPW registration/cards | Relationship baseline + UID deltas; successful card snapshot | Unique users by registration date; unique user-card IDs by creation date, split by virtual/physical type |
 | UPW net consumption | Daily completed transactions in UTC+8 | Completed purchases + ATM withdrawals − refunds using user-card flow; newer order versions replace duplicate exports |
 
@@ -196,3 +197,11 @@ Build with the correct `NEXT_PUBLIC_DEPLOYMENT_ENV`; Vite generates target Worke
 5. **Team/product readiness:** transactional business storage, private attachments, versioned configuration, tenant isolation and billing as justified. Single-company account scopes are not multi-tenant SaaS isolation.
 
 These are plans, not shipped promises. See the [historical roadmap](docs/PROJECT_ROADMAP_2026-10-29_CN.md); current source and this README supersede outdated status descriptions.
+
+### UPW user lifecycle
+
+The lifecycle module includes purchase activity, registration conversion, exact-day retention, review alerts and five customer segments. Select purchase dates within the verified 60-day coverage to compare against the immediately preceding equal-length period. Registration cohorts have independent date filters and 24, 72 or 168 hour observation windows. Missing coverage never becomes zero.
+
+“View user lifecycle (all UPW users)” appears under additional account permissions. The primary account always has access. Every other existing or new account defaults to denied, and only the primary account can grant it. Access also requires the Wallet platform permission and exposes Wallet-wide aggregates independently of BD performance scope. Revocation invalidates existing sessions. Export requires the separate report export permission.
+
+See tools/upw-download/README.md for collection and calculation details and docs/UPW_CRM_ROADMAP_CN.md for the roadmap. Raw transactions and real UID lists remain in ignored local storage. Environment-specific snapshots contain aggregates and simulated segment details. Matching private JSON files can be read in the browser without upload. Snapshot publication is separate from code deployment.

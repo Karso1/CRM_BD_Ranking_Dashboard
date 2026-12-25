@@ -36,14 +36,14 @@ test('Workers runtime: migration, MFA gates, CSRF, administration, immediate rev
  const snapshotKv=await mf.getKVNamespace('DASHBOARD_SNAPSHOTS');
  await snapshotKv.put('dashboard:business:latest',JSON.stringify({business:{periods:[{overall:[{name:'Katrina'},{name:'Victor'},{name:'UPay'}]}]}}));
  const get=(path,session)=>mf.dispatchFetch(origin+path,{redirect:'manual',headers:session?{Cookie:session}:{}});
- const post=(path,fields,session,requestOrigin=origin)=>mf.dispatchFetch(origin+path,{method:'POST',redirect:'manual',headers:{Origin:requestOrigin,'Content-Type':'application/x-www-form-urlencoded',...(session?{Cookie:session}:{})},body:new URLSearchParams(fields)});
+ const post=(path,fields,session,requestOrigin=origin,headers={})=>mf.dispatchFetch(origin+path,{method:'POST',redirect:'manual',headers:{Origin:requestOrigin,'Content-Type':'application/x-www-form-urlencoded',...(session?{Cookie:session}:{}),...headers},body:new URLSearchParams(fields)});
  try{
   const loginPage=await get('/access?lang=en');assert.equal(loginPage.status,200);const loginHtml=await loginPage.text();assert.match(loginHtml,/Welcome to UPay/);assert.doesNotMatch(loginHtml,/UP OPERATIONS · SECURITY|authenticator setup/);
   assert.equal((await get('/api/dashboard')).status,401);
   assert.equal((await get('/security/accounts/logins?user=upay')).status,303);
   assert.equal((await get('/api/dashboard','__Host-upay_session=v1.old-cookie')).status,401);
   assert.equal((await post('/access/login',{username:'upay',password},null,'https://other.test')).status,403);
-  assert.equal((await post('/access/login',{username:'upay',password:'wrong'})).status,401);
+  assert.equal((await post('/access/login',{username:'upay',password:'wrong'},null,origin,{'CF-Connecting-IP':'192.0.2.14'})).status,401);
   const login=await post('/access/login?lang=en',{username:'upay',password});assert.equal(login.status,303);
   const enrolledCookie=cookie(login);assert.match(login.headers.get('Set-Cookie'),/HttpOnly; Secure; SameSite=Strict/);
   assert.equal((await get('/api/dashboard',enrolledCookie)).status,403);
@@ -53,7 +53,7 @@ test('Workers runtime: migration, MFA gates, CSRF, administration, immediate rev
   assert.equal((await post('/security/mfa/start',{},enrolledCookie)).status,403);
   const setup=await post('/security/mfa/start?lang=en',{csrf:csrf(page)},enrolledCookie);assert.equal(setup.status,200);
   page=await setup.text();assert.match(page,/<svg/);const seed=page.match(/data-setup-key>([A-Z2-7]+)</)[1];
-  const invalid=await post('/security/mfa/confirm?lang=en',{csrf:csrf(page),code:'invalid'},enrolledCookie);
+  const invalid=await post('/security/mfa/confirm?lang=en',{csrf:csrf(page),code:'invalid'},enrolledCookie,origin,{'CF-Connecting-IP':'unknown','X-Forwarded-For':'198.51.100.20'});
   assert.equal(invalid.status,401);assert.match(await invalid.text(),new RegExp(`data-setup-key>${seed}<`));
   const confirmed = await post('/security/mfa/confirm?lang=en',{csrf:csrf(page),code:code(seed,Date.now()-30000)},enrolledCookie);
   assert.equal(confirmed.status,303);
@@ -65,7 +65,7 @@ test('Workers runtime: migration, MFA gates, CSRF, administration, immediate rev
   assert.match(changePage,/Set a new password/);
   assert.doesNotMatch(changePage,/name="code"/);
   const rootPassword = 'Fixture-new-admin-password-456';
-  const rootChange = await post('/security/password',{csrf:csrf(changePage),password,next:rootPassword,confirm:rootPassword},firstChange);
+  const rootChange = await post('/security/password',{csrf:csrf(changePage),password,next:rootPassword,confirm:rootPassword},firstChange,origin,{'CF-Connecting-IP':'2001:db8::15'});
   assert.equal(rootChange.status,303);
   assert.equal(rootChange.headers.get('Location'),'/');
   const root = cookie(rootChange);
@@ -88,13 +88,18 @@ test('Workers runtime: migration, MFA gates, CSRF, administration, immediate rev
   const history = await loginHistory.text();
   assert.equal((history.match(/>Success<\/td>/g) || []).length,1);
   assert.equal((history.match(/>Failed<\/td>/g) || []).length,2);
+  assert.match(history,/<th scope="col">IP address<\/th>/);
+  assert.match(history,/>Success<\/td><td>2001:db8::15<\/td>/);
+  assert.match(history,/>Failed<\/td><td>192\.0\.2\.14<\/td>/);
+  assert.match(history,/>Failed<\/td><td>—<\/td>/);
+  assert.doesNotMatch(history,/198\.51\.100\.20/);
   assert.doesNotMatch(history,new RegExp(rootPassword));
   assert.equal((await get('/security/accounts/logins?user=unknown',root)).status,404);
   assert.doesNotMatch(accounts,/katrina|otheradmin/i);
   assert.doesNotMatch(accounts,new RegExp(rootPassword));
   assert.equal((await post('/access/login',{username:'otheradmin',password:'Other-admin-password-123'})).status,401);
   assert.equal((await post('/access/login',{username:'Katrina',password:'Fixture-BD-password-123'})).status,401);
-  const create={username:'newbd',role:'bd',owner:'Katrina',csrf:csrf(accounts),reportExport:'yes',viewApiClients:'yes'};
+  const create={username:'newbd',role:'bd',owner:'Katrina',csrf:csrf(accounts),reportExport:'yes',viewApiClients:'yes',viewLifecycle:'yes'};
   assert.equal((await post('/security/admin/create',create,root)).status,403);
   assert.doesNotMatch(accounts,/name="password"/);
   const newAccountPage = await (await get('/security/accounts?lang=en&create=1&panel=light',root)).text();
@@ -127,6 +132,8 @@ test('Workers runtime: migration, MFA gates, CSRF, administration, immediate rev
   const scoped=await (await get('/api/dashboard',bd)).json();assert.equal(scoped.principal.owner,'Katrina');
   assert.equal(scoped.canExport,true);
   assert.equal(scoped.viewApiClients,true);
+  assert.equal(scoped.viewLifecycle,true);
+  assert.equal((await get("/api/wallet-lifecycle",bd)).status,200);
   assert.equal(scoped.canManageAccounts,false);
   assert.equal((await get('/security/accounts',bd)).status,403);
   assert.equal((await get('/security/accounts/logins?user=newbd',bd)).status,403);
@@ -142,6 +149,8 @@ test('Workers runtime: migration, MFA gates, CSRF, administration, immediate rev
   assert.equal(updatedBd.principal.owner,'Victor');
   assert.equal(updatedBd.canExport,false);
   assert.equal(updatedBd.viewApiClients,false);
+  assert.equal(updatedBd.viewLifecycle,false);
+  assert.equal((await get("/api/wallet-lifecycle",bd)).status,403);
   const createdAdmin = await post('/security/admin/create',{...create,username:'otheradmin',role:'admin',owner:'',manageBd:'yes'},root);
   assert.equal(createdAdmin.status,200);
   const adminTemporary = (await createdAdmin.text()).match(/data-temporary-password>([^<]+)</)[1];

@@ -53,15 +53,18 @@ function panel() {
     #fold { background:#e2e8f0;color:#172033 } #stop { background:#e2e8f0;color:#172033;margin-top:10px }
     #status,#coverage,#preview { background:#f1f5f9;border-radius:6px;margin:10px 0 0;padding:8px;white-space:pre-wrap;overflow-wrap:anywhere }
     #coverage,#preview {font-size:12px} input {box-sizing:border-box;width:100%;padding:6px;margin:4px 0 8px}
-    #choose,#auto,#manual {background:#2563eb;color:white;width:100%;margin-top:8px}
+    #choose,#auto,#manual,#lifecycle,#crm-month,#crm-daily {background:#2563eb;color:white;width:100%;margin-top:8px}
     label,summary {display:block;margin-top:10px;cursor:pointer} #stop {width:100%}
     section.folded #body { display:none }
   </style><section><header><h3>UPW 数据导出助手</h3><button id="fold" type="button" title="收起或展开">−</button></header>
     <div id="body"><button id="choose" type="button">选择“UPW-已导入日期.json”</button>
     <div id="coverage">尚未选择日期清单。</div><button id="auto" type="button">1. 自动补齐缺少日期</button>
     <div id="preview">选择清单后计算待下载日期。</div>
+    <button id="crm-daily" type="button">CRM 日常采集（最近 9 天）</button>
+    <button id="crm-month" type="button">CRM 月度回查（最近 30 天）</button>
     <details><summary>2. 手动指定日期范围</summary><label>开始日期（UTC+8）<input id="start" type="date"></label>
-    <label>结束日期（UTC+8）<input id="end" type="date"></label><button id="manual" type="button">下载指定日期范围</button></details>
+    <label>结束日期（UTC+8）<input id="end" type="date"></label><button id="manual" type="button">下载指定日期范围</button>
+    <button id="lifecycle" type="button">采集 CRM 注册和开卡申请</button></details>
     <label>代理关系导出段数<input id="relation" type="number" min="1" max="100" value="1"></label>
     <div id="status" role="status">未开始</div><button id="stop" type="button">停止任务</button></div></section>`;
   document.body.appendChild(host);
@@ -93,6 +96,15 @@ function panel() {
   shadow.getElementById("choose").onclick = chooseCoverage;
   shadow.getElementById("auto").onclick = () => beginExport(false);
   shadow.getElementById("manual").onclick = () => beginExport(true);
+  for (const [id, count] of [["crm-daily",9],["crm-month",30]]) {
+    shadow.getElementById(id).onclick = () => {
+      const end = new Date(Date.now() + 8 * 3600000 - 86400000);
+      return collectLifecycle(dayFormat(new Date(end.getTime() - (count-1)*86400000)), dayFormat(end));
+    };
+  }
+  shadow.getElementById("lifecycle").onclick = () => collectLifecycle(
+    shadow.getElementById("start").value, shadow.getElementById("end").value
+  );
   const header = shadow.querySelector("header");
   let drag = null;
   header.addEventListener("pointerdown", event => {

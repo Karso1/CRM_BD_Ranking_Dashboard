@@ -8,7 +8,7 @@ import { privateResponse, trustedSync, type Principal } from './site-access';
 
 export const SECURITY_COOKIE = '__Host-upay_secure';
 type Identity = { username: string; token: string };
-export type SecurityDecision = { response?: Response; principal: Principal | null; platformAccess?: PlatformAccess; canExport?: boolean; canManageAccounts?: boolean; includeInHouse?: boolean; viewApiClients?: boolean };
+export type SecurityDecision = { response?: Response; principal: Principal | null; platformAccess?: PlatformAccess; canExport?: boolean; canManageAccounts?: boolean; includeInHouse?: boolean; viewLifecycle?: boolean; viewApiClients?: boolean };
 
 /** Legacy configuration is a migration source, not an alternative password once
  * an account exists in the new strongly consistent account store. */
@@ -214,9 +214,10 @@ export async function securityAccess(request: Request, env: Cloudflare.Env): Pro
         if (requestedAccess && (!isPlatformAccess(requestedAccess) || delegate)) throw new Error('forbidden');
         const platformAccess = isPlatformAccess(requestedAccess) ? requestedAccess : undefined;
         const reportExport = get('reportExport') === 'yes';
+        const viewLifecycle = get('viewLifecycle') === 'yes';
         const viewApiClients = get('viewApiClients') === 'yes';
         const manageBd = get('manageBd') === 'yes';
-        if (delegate && (reportExport || manageBd || includeInHouse || viewApiClients || (role && role !== 'bd'))) throw new Error('forbidden');
+        if (delegate && (reportExport || manageBd || includeInHouse || viewLifecycle || viewApiClients || (role && role !== 'bd'))) throw new Error('forbidden');
         let event='',temporary='';
         if(path==='/security/admin/create'){
           if(legacy)throw new Error('exists');
@@ -227,13 +228,13 @@ export async function securityAccess(request: Request, env: Cloudflare.Env): Pro
           // name with no account state; it never becomes an unlisted account.
           await directory(env).register([...bootstrapAccounts(env).keys(),username]);
           temporary=randomToken();
-          await target.create({username,password:temporary,role,primary:false,owner:role==='bd'?owner:'',platformAccess,reportExport,manageBd,includeInHouse,viewApiClients},delegate);
+          await target.create({username,password:temporary,role,primary:false,owner:role==='bd'?owner:'',platformAccess,reportExport,manageBd,includeInHouse,viewLifecycle,viewApiClients},delegate);
           await directory(env).register([username]);event='account-created';
         }else{
           if(!legacy&&!(await directory(env).exists(username)))throw new Error('forbidden');
           if(path==='/security/admin/update'){
             if(role!=='admin'&&role!=='bd')throw new Error('forbidden');
-            await target.adminUpdate({role:role as AccountRole,owner,active:get('active')==='yes',platformAccess,reportExport,manageBd,includeInHouse,viewApiClients},legacy,delegate);event='account-updated';
+            await target.adminUpdate({role:role as AccountRole,owner,active:get('active')==='yes',platformAccess,reportExport,manageBd,includeInHouse,viewLifecycle,viewApiClients},legacy,delegate);event='account-updated';
           }else if(path==='/security/admin/reset-password'||path==='/security/admin/reset-mfa'){
             if(get('confirm')!=='yes')throw new Error('confirm-reset');
             const kind=path.endsWith('reset-password')?'password':'mfa';
@@ -298,8 +299,8 @@ export async function securityAccess(request: Request, env: Cloudflare.Env): Pro
     const principal=principalFor(view);
     if(path==='/api/dashboard' && view.platformAccess!=='both' && url.searchParams.get('platform')!==view.platformAccess)
       return answer(privateResponse(Response.json({error:'Forbidden.'},{status:403})));
-    if(principal.role==='bd'&&!(['GET','HEAD'].includes(request.method)&&(path==='/'||path.startsWith('/_next/')||path==='/vinext-client-entry-manifest.json'||path==='/api/permissions'||(path==='/api/api-clients'&&view.viewApiClients)||(path==='/api/dashboard'&&url.searchParams.get('refresh')!=='1'))))return answer(privateResponse(Response.json({error:'Forbidden.'},{status:403})));
-    return {principal,platformAccess:view.platformAccess,canExport:view.reportExport,canManageAccounts:view.manageBd,includeInHouse:view.includeInHouse,viewApiClients:view.viewApiClients};
+    if(principal.role==='bd'&&!(['GET','HEAD'].includes(request.method)&&(path==='/'||path.startsWith('/_next/')||path==='/vinext-client-entry-manifest.json'||path==='/api/permissions'||((path==='/api/wallet-lifecycle'||path==='/api/wallet-segments')&&view.viewLifecycle&&(view.platformAccess==='wallet'||view.platformAccess==='both'))||(path==='/api/api-clients'&&view.viewApiClients)||(path==='/api/dashboard'&&url.searchParams.get('refresh')!=='1'))))return answer(privateResponse(Response.json({error:'Forbidden.'},{status:403})));
+    return {principal,platformAccess:view.platformAccess,canExport:view.reportExport,canManageAccounts:view.manageBd,includeInHouse:view.includeInHouse,viewLifecycle:view.viewLifecycle,viewApiClients:view.viewApiClients};
   }catch(error){
     const code=error instanceof Error?error.message:'unavailable',message=securityMessage(code,lang);
     if(code==='session'&&panel)return answer(expiredPanel({lang,panel}));
@@ -323,7 +324,7 @@ export async function securityAccess(request: Request, env: Cloudflare.Env): Pro
           includeInHouse:getDraft('role',10)==='admin-full',
           platformAccess:isPlatformAccess(getDraft('platformAccess',8)) ? getDraft('platformAccess',8) as PlatformAccess : undefined,
           active:getDraft('active',3)==='yes', reportExport:getDraft('reportExport',3)==='yes',
-          manageBd:getDraft('manageBd',3)==='yes', viewApiClients:getDraft('viewApiClients',3)==='yes'
+          viewLifecycle:getDraft('viewLifecycle',3)==='yes', manageBd:getDraft('manageBd',3)==='yes', viewApiClients:getDraft('viewApiClients',3)==='yes'
         } : undefined;
         const reason = getDraft('reason',300);
         return answer(accountsPage(profiles.filter((x):x is NonNullable<typeof x>=>x!==null && (view?.primary || (x.role==='bd' && includesPlatform(view!.platformAccess,x.platformAccess)))),

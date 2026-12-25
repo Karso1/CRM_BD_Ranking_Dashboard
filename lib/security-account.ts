@@ -4,7 +4,7 @@ import { decryptSeed, digest, encryptSeed, equal, newSeed, passwordHash, passwor
 
 export type AccountRole = 'admin' | 'bd';
 export type AccountDelegate = { username: string; platformAccess: PlatformAccess };
-type PermissionFlags = { platformAccess?: PlatformAccess; reportExport?: boolean; manageBd?: boolean; includeInHouse?: boolean; viewApiClients?: boolean };
+type PermissionFlags = { platformAccess?: PlatformAccess; reportExport?: boolean; manageBd?: boolean; includeInHouse?: boolean; viewLifecycle?: boolean; viewApiClients?: boolean };
 export type AccountUpdate = PermissionFlags & { role: AccountRole; owner: string; active: boolean };
 export type AccountBootstrap = PermissionFlags & { username: string; password: string; role: AccountRole; primary: boolean; owner: string };
 export type Stage = 'challenge' | 'enroll' | 'change' | 'full';
@@ -21,7 +21,7 @@ export type AccountState = PermissionFlags & {
   recovery?: string[]; initialPasswordChanged?: boolean; enrollment: { seed: string; session: string; expiresAt: number } | null;
   sessions: Session[]; failures: number[]; audit: Audit[]; lastLoginAt: number;
 };
-export type AccountView = { platformAccess: PlatformAccess; username: string; role: AccountRole; primary: boolean; owner: string; active: boolean; mfa: boolean; requireMfa: boolean; mustChange: boolean; lastLoginAt: number; reportExport: boolean; manageBd: boolean; includeInHouse: boolean; viewApiClients: boolean };
+export type AccountView = { platformAccess: PlatformAccess; username: string; role: AccountRole; primary: boolean; owner: string; active: boolean; mfa: boolean; requireMfa: boolean; mustChange: boolean; lastLoginAt: number; reportExport: boolean; manageBd: boolean; includeInHouse: boolean; viewLifecycle: boolean; viewApiClients: boolean };
 export type SessionView = AccountView & { stage: Stage; expiresAt: number; needsCode: boolean; elevated: boolean; sessions: { id: string; agent: string; createdAt: number; current: boolean }[]; audit: Audit[] };
 export interface AccountStorage {
   read(): AccountState | null;
@@ -60,7 +60,7 @@ export class AccountService {
     state.audit = [{ at: this.now, event, actor, target: state.username }, ...state.audit].slice(0, 100);
   }
   private view(state: AccountState): AccountView {
-    return { platformAccess: state.primary ? 'both' : state.platformAccess ?? 'both', username: state.username, role: state.role, primary: state.primary, owner: state.owner, active: state.active, mfa: !!state.seed, requireMfa: state.requireMfa, mustChange: state.mustChange, lastLoginAt: state.lastLoginAt, reportExport: state.primary || state.reportExport === true, viewApiClients: state.primary || state.viewApiClients === true, includeInHouse: state.primary || (state.role === 'admin' && state.includeInHouse === true), manageBd: state.primary || (state.role === 'admin' && state.manageBd === true) };
+    return { platformAccess: state.primary ? 'both' : state.platformAccess ?? 'both', username: state.username, role: state.role, primary: state.primary, owner: state.owner, active: state.active, mfa: !!state.seed, requireMfa: state.requireMfa, mustChange: state.mustChange, lastLoginAt: state.lastLoginAt, reportExport: state.primary || state.reportExport === true, viewLifecycle: state.primary || state.viewLifecycle === true, viewApiClients: state.primary || state.viewApiClients === true, includeInHouse: state.primary || (state.role === 'admin' && state.includeInHouse === true), manageBd: state.primary || (state.role === 'admin' && state.manageBd === true) };
   }
   private limit(state: AccountState): void { if (state.failures.length >= 5) throw new SecurityError('limited'); }
   private failure(state: AccountState, code = 'credentials', duringLogin = false, ip?: string): never {
@@ -107,18 +107,18 @@ export class AccountService {
   summary(bootstrap?: AccountBootstrap): AccountView | null {
     const state = this.store.read();
     if (state) return this.view(state);
-    return bootstrap ? { platformAccess: bootstrap.primary ? 'both' : bootstrap.platformAccess ?? 'both', username: canonicalUsername(bootstrap.username), role: bootstrap.role, primary: bootstrap.primary, owner: bootstrap.owner, active: true, mfa: false, requireMfa: bootstrap.role === 'admin', mustChange: false, lastLoginAt: 0, reportExport: bootstrap.primary, manageBd: bootstrap.primary, includeInHouse:bootstrap.primary, viewApiClients:bootstrap.primary } : null;
+    return bootstrap ? { platformAccess: bootstrap.primary ? 'both' : bootstrap.platformAccess ?? 'both', username: canonicalUsername(bootstrap.username), role: bootstrap.role, primary: bootstrap.primary, owner: bootstrap.owner, active: true, mfa: false, requireMfa: bootstrap.role === 'admin', mustChange: false, lastLoginAt: 0, reportExport: bootstrap.primary, manageBd: bootstrap.primary, includeInHouse:bootstrap.primary, viewLifecycle:bootstrap.primary, viewApiClients:bootstrap.primary } : null;
   }
   private initialize(input: AccountBootstrap, temporary = false): AccountState {
     if (this.store.read()) throw new SecurityError('exists');
     return { username: canonicalUsername(input.username), role: input.role, primary: input.primary, owner: input.role === 'bd' ? input.owner : '', active: true,
       hash: passwordHash(input.password), mustChange: temporary || input.role === 'admin', temporaryExpiresAt: 0,
-      platformAccess: input.platformAccess ?? 'both', reportExport: input.reportExport === true, viewApiClients: input.viewApiClients === true, includeInHouse: input.role === 'admin' && input.includeInHouse === true, manageBd: input.role === 'admin' && input.manageBd === true,
+      platformAccess: input.platformAccess ?? 'both', reportExport: input.reportExport === true, viewLifecycle: input.viewLifecycle === true, viewApiClients: input.viewApiClients === true, includeInHouse: input.role === 'admin' && input.includeInHouse === true, manageBd: input.role === 'admin' && input.manageBd === true,
       requireMfa: input.role === 'admin', seed: null, lastCounter: -1, enrollment: null, sessions: [], failures: [], audit: [], lastLoginAt: 0 };
   }
   create(input: AccountBootstrap, delegate?: AccountDelegate): AccountView {
     if (input.role === 'bd' && isUpayOwner(input.owner)) throw new SecurityError('owner-internal');
-    if (delegate && (input.role !== 'bd' || input.reportExport || input.manageBd || input.includeInHouse || input.viewApiClients)) throw new SecurityError('forbidden');
+    if (delegate && (input.role !== 'bd' || input.reportExport || input.manageBd || input.includeInHouse || input.viewLifecycle || input.viewApiClients)) throw new SecurityError('forbidden');
     const state = this.initialize({ ...input, primary: false, platformAccess: delegate?.platformAccess ?? input.platformAccess }, true); this.record(state, 'account-created', delegate?.username ?? 'upay'); this.save(state); return this.view(state);
   }
   login(password: string, agent: string, bootstrap?: AccountBootstrap, ip?: string) {
@@ -222,11 +222,12 @@ export class AccountService {
   adminUpdate(input: AccountUpdate, bootstrap?: AccountBootstrap, delegate?: AccountDelegate): AccountView {
     const state = this.store.read() ?? (bootstrap ? this.initialize(bootstrap) : this.state());
     if (state.primary) throw new SecurityError('primary-protected');
-    if (delegate && (!includesPlatform(delegate.platformAccess, this.view(state).platformAccess) || state.role !== 'bd' || input.role !== 'bd' || input.reportExport || input.manageBd || input.includeInHouse || input.viewApiClients)) throw new SecurityError('forbidden');
+    if (delegate && (!includesPlatform(delegate.platformAccess, this.view(state).platformAccess) || state.role !== 'bd' || input.role !== 'bd' || input.reportExport || input.manageBd || input.includeInHouse || input.viewLifecycle || input.viewApiClients)) throw new SecurityError('forbidden');
     if (!delegate) {
       state.platformAccess = input.platformAccess ?? state.platformAccess;
       state.reportExport = input.reportExport === true;
       state.viewApiClients = input.viewApiClients === true;
+      state.viewLifecycle = input.viewLifecycle === true;
       state.includeInHouse = input.role === 'admin' && input.includeInHouse === true;
       state.manageBd = input.role === 'admin' && input.manageBd === true;
     }

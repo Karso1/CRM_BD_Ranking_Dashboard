@@ -93,13 +93,14 @@ test('disable and role/scope changes revoke sessions; each account keeps indepen
  assert.equal(f.service.summary().owner,'Victor');
  const other=fixture();assert.equal(other.service.summary(),null);
 });
-test('temporary passwords require a change, expire, and reset retains existing MFA',()=>{
+test('team credentials still require a change and retain MFA after 24 hours',()=>{
  const f=enabled(),resetTarget=fixture();
  resetTarget.service.create({username:'newbd',password:'Temporary-password-123',role:'bd',primary:false,owner:'Katrina'});
- const temporary=resetTarget.service.login('Temporary-password-123','new browser');assert.equal(temporary.stage,'change');
- assert.throws(()=>resetTarget.service.changePassword(temporary.token,'Temporary-password-123','short',''),/password-length/);
- const full=resetTarget.service.changePassword(temporary.token,'Temporary-password-123','Six!42','');assert.equal(full.stage,'full');
  const later=new AccountService(resetTarget.store,master,now+2*86400000);
+ const temporary=later.login('Temporary-password-123','new browser');assert.equal(temporary.stage,'change');
+ assert.throws(()=>later.changePassword(temporary.token,'Temporary-password-123','short',''),/password-length/);
+ const full=later.changePassword(temporary.token,'Temporary-password-123','Six!42','');assert.equal(full.stage,'full');
+ assert.throws(()=>later.login('Temporary-password-123','old browser'),/credentials/);
  assert.equal(later.login('Six!42','later browser').stage,'full');
  const admin=fixture(),adminBootstrap={...bootstrap,username:'manager',primary:false};
  const first=admin.service.login(adminBootstrap.password,'browser',adminBootstrap),setup=admin.service.beginMfa(first.token,'','');
@@ -107,9 +108,20 @@ test('temporary passwords require a change, expire, and reset retains existing M
  const reset=admin.service.adminReset('password');assert.equal(admin.service.inspect(bound.token),null);
  assert.equal(admin.service.login(reset.temporary,'reset browser').stage,'challenge');
  assert.throws(()=>admin.service.login(adminBootstrap.password,'old browser',adminBootstrap),/credentials/);
- const afterExpiry=new AccountService(admin.store,master,now+2*86400000);
- assert.throws(()=>afterExpiry.login(reset.temporary,'expired browser'),/credentials/);
+ const afterTwoDays=new AccountService(admin.store,master,now+2*86400000);
+ assert.equal(afterTwoDays.login(reset.temporary,'later browser').stage,'challenge');
  assert.equal(f.service.inspect(f.bound.token).stage,'full');
+});
+test('an already issued password honors its stored expiration, including primary recovery',()=>{
+ const f=enabled();
+ const recovered=f.service.recoverPrimaryFromDevice('fixture-nonce',now,bootstrap);
+ const late=new AccountService(f.store,master,now+3600_000);
+ assert.throws(()=>late.login(recovered.temporary,'late browser'),/credentials/);
+ const existing=fixture();
+ existing.service.create({username:'legacybd',password:'Temporary-password-123',role:'bd',primary:false,owner:'Katrina'});
+ existing.store.write({...existing.read(),temporaryExpiresAt:now+86400_000});
+ const nextDay=new AccountService(existing.store,master,now+86400_000);
+ assert.throws(()=>nextDay.login('Temporary-password-123','late browser'),/credentials/);
 });
 test('second-factor failures are limited across password retries; manager elevation expires',()=>{
  const f=enabled();
@@ -125,4 +137,17 @@ test('second-factor failures are limited across password retries; manager elevat
 test('account names are canonical and cannot shadow the primary account through case differences',()=>{
  assert.equal(canonicalUsername('  UPay  '),'upay');assert.throws(()=>canonicalUsername('../admin'),/username/);
  const f=fixture(),view=f.service.summary(bootstrap);assert.equal(view.username,'upay');assert.equal(Object.hasOwn(view,'password'),false);
+});
+
+test('lifecycle defaults closed for legacy and new accounts; primary grants, revokes and blocks delegation',()=>{
+ const f=fixture();
+ assert.equal(f.service.summary(bootstrap).viewLifecycle,true);
+ const input={username:'reviewer',password:'Temporary-password-123',role:'bd',primary:false,owner:'Victor',platformAccess:'wallet'};
+ const v=f.service.create(input);
+ assert.equal(v.viewLifecycle,false);
+ assert.equal(f.service.adminUpdate({role:'bd',owner:'Victor',active:true,platformAccess:'wallet',viewLifecycle:true}).viewLifecycle,true);
+ assert.throws(()=>f.service.adminUpdate({role:'bd',owner:'Victor',active:true,viewLifecycle:true},undefined,{username:'manager',platformAccess:'both'}),/forbidden/);
+ delete f.read().viewLifecycle;
+ assert.equal(f.service.summary().viewLifecycle,false);
+ assert.equal(f.service.adminUpdate({role:'bd',owner:'Victor',active:true,viewLifecycle:false}).viewLifecycle,false);
 });

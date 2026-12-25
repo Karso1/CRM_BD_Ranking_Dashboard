@@ -11,6 +11,37 @@ export default {
     if (decision?.response) return decision.response;
     const principal = decision.principal;
     const isPrimary = principal?.role === "admin" && principal.primary;
+    const environment = process.env.NEXT_PUBLIC_DEPLOYMENT_ENV;
+    const canLifecycle = (environment === "staging" || environment === "production")
+      && env.SECURITY_ENVIRONMENT === environment && Boolean(principal)
+      && (isPrimary || decision.viewLifecycle === true)
+      && (decision.platformAccess === "wallet" || decision.platformAccess === "both");
+    const url = new URL(request.url);
+    const segments = url.pathname === "/api/wallet-segments";
+    if (segments || url.pathname === "/api/wallet-lifecycle") {
+      if (segments && !decision.canExport) return privateResponse(new Response("Forbidden", {status:403}));
+      if (!canLifecycle || request.method !== "GET") return privateResponse(new Response("Forbidden", {status:403}));
+      try {
+        const snapshot = await env.DASHBOARD_SNAPSHOTS.get<{environment:string;platform:string;version:number;segments?:{batch:string;counts:number[]}}>(
+          `crm:wallet:${environment}:v1`, {type:"json"});
+        if (snapshot?.environment === environment && snapshot.platform === "wallet" && snapshot.version === 1) {
+          if (!segments) return privateResponse(Response.json(snapshot));
+          const index = url.searchParams.get("group") ?? "";
+          if (!/^[0-4]$/.test(index)) return privateResponse(new Response("Invalid group",{status:400}));
+          const meta = snapshot.segments;
+          if (!meta || meta.batch !== url.searchParams.get("batch"))
+            return privateResponse(new Response("Reload",{status:409}));
+          const lists = await env.DASHBOARD_SNAPSHOTS.get<{environment:string;platform:string;version:number;batch:string;demo:boolean;groups:unknown[][]}>(
+            `crm:wallet:${environment}:segments:v1`,{type:"json"});
+          const rows = lists?.groups?.[Number(index)];
+          if (lists?.environment===environment && lists.platform==="wallet" && lists.version===1 &&
+              lists.demo===true && lists.batch===meta.batch && Array.isArray(rows) && rows.length===meta.counts[Number(index)] &&
+              rows.every(row=>Array.isArray(row) && /^DEMO-[a-f0-9]{12}$/.test(row[0])))
+            return privateResponse(Response.json({rows,batch:lists.batch}));
+        }
+      } catch { /* No fallback to another environment. */ }
+      return privateResponse(new Response("Unavailable", {status:503}));
+    }
     const canImportApiClients = isPrimary && env.DASHBOARD_USERNAME?.toLowerCase() === "upay";
     const canApiClients = Boolean(principal) && (canImportApiClients || (!isPrimary && decision?.viewApiClients === true));
     if (new URL(request.url).pathname === "/api/api-clients") {
@@ -26,6 +57,7 @@ export default {
         canExport: decision?.canExport === true,
         canManageAccounts: decision?.canManageAccounts === true,
         canApiClients,
+        canLifecycle,
         canImportApiClients,
         platformAccess: decision.platformAccess,
       }));
