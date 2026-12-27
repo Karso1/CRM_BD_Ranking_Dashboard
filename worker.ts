@@ -52,15 +52,31 @@ export default {
         : isPrimary || decision?.includeInHouse === true ? undefined : {bdOnly:true as const};
       return privateResponse(await clientResponse(request, env.DASHBOARD_SNAPSHOTS, scope));
     }
-    if (new URL(request.url).pathname === "/api/permissions") {
-      return privateResponse(Response.json({
-        canExport: decision?.canExport === true,
-        canManageAccounts: decision?.canManageAccounts === true,
-        canApiClients,
-        canLifecycle,
-        canImportApiClients,
-        platformAccess: decision.platformAccess,
-      }));
+    const permissions = {
+      canExport: decision.canExport === true,
+      canManageAccounts: decision.canManageAccounts === true,
+      canApiClients, canLifecycle, canImportApiClients,
+      platformAccess: decision.platformAccess,
+    };
+    if (url.pathname === "/api/permissions") return privateResponse(Response.json(permissions));
+    if (principal && request.method === "GET" && url.pathname === "/" &&
+        request.headers.get("Accept")?.includes("text/html") && !request.headers.has("RSC")) {
+      const page = privateResponse(await handler.fetch(request, env, ctx));
+      if (!page.ok || !page.headers.get("Content-Type")?.includes("text/html")) return page;
+      const platform = permissions.platformAccess === "wallet" ? "wallet" : "business";
+      // The API independently verifies this session and applies the account scope.
+      page.headers.append("Link", `</api/dashboard?platform=${platform}&cacheOnly=1>; rel=preload; as=fetch; crossorigin=anonymous`);
+      return new HTMLRewriter().on("html", {
+        element(el) { el.setAttribute("data-dashboard-access", JSON.stringify(permissions)); }
+      }).transform(page);
+    }
+    if (principal && request.method === "GET" &&
+        /^\/_next\/static\/(chunks|css)\/[\w.-]+[.-][\w-]{8,}\.(js|css)$/.test(url.pathname)) {
+      const asset = privateResponse(await env.ASSETS.fetch(request));
+      if (asset.status === 200 && /javascript|text\/css/.test(asset.headers.get("Content-Type") || "") && !asset.headers.has("Set-Cookie")) {
+        asset.headers.set("Cache-Control","private, max-age=31536000, immutable");
+      }
+      if (asset.status !== 404) return asset;
     }
     const teamLead = principal?.role === "admin" && !principal.primary;
     if (principal?.role === "bd" || teamLead) {

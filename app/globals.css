@@ -319,3 +319,9 @@ html[data-theme="light"] .wallet-sync-notice{background:#e9f7ef;color:#176446;bo
 .lc .lc-dates input{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:8px;min-width:145px;cursor:pointer}
 .lc .lc-dates input:invalid{border-color:#ce5b44}
 .lc .lc-dates input:focus{outline:2px solid var(--mint);outline-offset:1px}
+.dashboard-pending{padding:22px;background:var(--panel);border:1px solid var(--line);border-radius:14px;color:var(--muted);font-size:14px}
+.dashboard-pending div{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:18px;margin:20px 0}
+.dashboard-pending i{height:96px;background:linear-gradient(110deg,var(--line),var(--panel),var(--line));border-radius:8px;background-size:200% 100%}
+.dashboard-pending a,.dashboard-pending button{color:var(--mint);text-decoration:underline;cursor:pointer}
+@media(prefers-reduced-motion:no-preference){.dashboard-pending i{animation:dashboard-loading 2s linear infinite}}
+@keyframes dashboard-loading{to{background-position:-200% 0}}

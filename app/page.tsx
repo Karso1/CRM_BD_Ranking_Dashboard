@@ -1,14 +1,11 @@
 "use client";
 
 import { defaultReportingPeriod, reportingDate, reportingEnd, periodTargetWeight, reportingDayCount, defaultHistoryStart } from "@/lib/reporting-period";
-import { SecurityPanel } from "@/components/security-panel";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { WalletLifecycle } from "@/components/wallet-lifecycle";
-import { ApiClientUpdate } from "@/components/api-client-update";
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Image from "next/image";
 import { Activity, ArrowDown, ArrowUp, ArrowUpDown, BarChart3, ChevronDown, Download, LayoutDashboard, ShieldCheck, LogOut, RefreshCw, RotateCcw, Search, UsersRound, Waypoints, Zap } from "lucide-react";
-import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+
 import { DashboardDatePicker, FilterSelect } from "@/components/dashboard-filters";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { agentActivity, activityKey } from "@/lib/agent-activity";
@@ -17,6 +14,13 @@ import { findAgentProfile, compareCooperationStart, type AgentProfile } from "@/
 import { displayedOwner as publicOwner, entityIdentity } from "@/lib/owner-display";
 import { includesPlatform, isPlatformAccess, type Platform, type PlatformAccess } from "@/lib/platform-access";
 import { createWorkbook, type WorkbookSheet } from "@/lib/xlsx-export";
+
+const WalletLifecycle=lazy(()=>import("@/components/wallet-lifecycle").then(m=>({default:m.WalletLifecycle})));
+const ApiClientUpdate=lazy(()=>import("@/components/api-client-update").then(m=>({default:m.ApiClientUpdate})));
+const SecurityPanel=lazy(()=>import("@/components/security-panel").then(m=>({default:m.SecurityPanel})));
+const Trend=lazy(()=>import("@/components/dashboard-charts").then(m=>({default:m.Trend})));
+const Contribution=lazy(()=>import("@/components/dashboard-charts").then(m=>({default:m.Contribution})));
+const Daily=lazy(()=>import("@/components/dashboard-charts").then(m=>({default:m.Daily})));
 
 type View = "BD" | "总体" | "代理商" | "API";
 type Lang = "zh" | "en";
@@ -47,8 +51,38 @@ const words = {
 
 function Kpi({label,value,hint,icon,accent=false}:{label:string;value:string;hint:string;icon:React.ReactNode;accent?:boolean}){return <article className="kpi"><div><p>{label}</p><strong className={accent?"accent":""}>{value}</strong><span>{hint}</span></div><i>{icon}</i></article>}
 
+class ModuleBoundary extends Component<{children:React.ReactNode;lang:Lang}> {
+ state={failed:false};
+ static getDerivedStateFromError(){return {failed:true}}
+ render(){
+  return this.state.failed?<button onClick={()=>window.location.reload()}>{this.props.lang==="zh"?"模块加载失败，重新加载":"Module unavailable. Reload"}</button>:this.props.children;
+ }
+}
+
 function clearSiteCache(){
  try{for(const key of Object.keys(localStorage))if(key.startsWith(`upay-dashboard:${isStaging?"staging":"production"}:`))localStorage.removeItem(key)}catch{/* Storage may be disabled. */}
+}
+
+async function readJson<T>(url:string, signal:AbortSignal, timeout:number) {
+ for(let attempt=0;;attempt++){
+  const start=performance.now();
+  let status=0;
+  try {
+   const response=await fetch(url,{signal:AbortSignal.any([signal,AbortSignal.timeout(timeout)])});
+   status=response.status;
+   if(status===401||status===403){window.location.replace("/access");throw Error("Session expired")}
+   if(!response.ok)throw Error("Request failed");
+   const value= status===204 ? null : await response.json() as T;
+   return {value,refresh:response.headers.get("X-Dashboard-Refresh")==="1"};
+  } catch(error) {
+   if(signal.aborted||attempt>=1||(status>=400&&status<500))throw error;
+   await new Promise(resolve=>setTimeout(resolve,350));
+  } finally {
+   const name="upay:"+url.split("?")[0];
+   if(performance.getEntriesByName(name).length>=50)performance.clearMeasures(name);
+   performance.measure(name,{start,detail:{status,attempt}});
+  }
+ }
 }
 
 export default function Home(){
@@ -86,14 +120,18 @@ export default function Home(){
  useEffect(()=>{clearSiteCache();},[]);
  useEffect(()=>{
   const controller=new AbortController();
-  fetch("/api/permissions",{cache:"no-store",signal:controller.signal}).then(async response=>{
-   if(response.status===401){window.location.replace("/access");return}
-   if(!response.ok)throw new Error("Permissions unavailable");
-   const permissions=await response.json() as {platformAccess?:unknown;canExport?:boolean;canManageAccounts?:boolean;canApiClients?:boolean;canLifecycle?:boolean}|null;
+  performance.mark("upay:app-start");
+  const accessHint=document.documentElement.dataset.dashboardAccess;
+  (async()=>{
+   if(accessHint) return JSON.parse(accessHint);
+   return (await readJson("/api/permissions",controller.signal,6000)).value;
+  })().then(result=>{
+   const permissions=result as {platformAccess?:unknown;canExport?:boolean;canManageAccounts?:boolean;canApiClients?:boolean;canLifecycle?:boolean}|null;
    if(controller.signal.aborted)return;
    if(!isPlatformAccess(permissions?.platformAccess))throw new Error("Invalid platform access");
    const access=permissions.platformAccess;
    setPlatform(current=>includesPlatform(access,current)?current:"wallet");
+   performance.mark("upay:permissions-ready");
    setPlatformAccess(access);
    setCanExport(permissions.canExport===true);
    setCanManageAccounts(permissions.canManageAccounts===true);
@@ -115,38 +153,28 @@ export default function Home(){
   });
   // Private business data is loaded only from the current authenticated session.
   if(!silent)setSyncing(true);
-  const timeout=window.setTimeout(()=>controller.abort(),125000);
-  try{
-   let response:Response;
-   if(!force){
-    response=await fetch(`/api/dashboard?platform=${nextPlatform}&cacheOnly=1`,{cache:"no-store",signal:controller.signal});
-    const needsRefresh=response.headers.get("X-Dashboard-Refresh")==="1";
-    if(response.ok&&response.status!==204&&needsRefresh){
-     const cached=await response.json() as DashboardPayload;
-     if(requestId===requestSequence.current&&cached[nextPlatform]?.periods?.length)apply(cached[nextPlatform]!.periods!);
-     response=await fetch(`/api/dashboard?platform=${nextPlatform}`,{cache:"no-store",signal:controller.signal});
-    }
-    if(response.status===204){
-     if(requestId===requestSequence.current)setSyncing(false);
-     response=await fetch(`/api/dashboard?platform=${nextPlatform}`,{cache:"no-store",signal:controller.signal});
-    }
-   }else response=await fetch(`/api/dashboard?platform=${nextPlatform}`,{cache:"no-store",signal:controller.signal});
-   if(response.status===401){
-    clearSiteCache();
-    window.location.replace("/access");return;
-   }
-   if(!response.ok)throw new Error(`Dashboard request failed (${response.status})`);
-   const payload=await response.json() as DashboardPayload;
-   const nextPeriods=payload[nextPlatform]?.periods;
-   if(!nextPeriods?.length)throw new Error(`Dashboard response has no ${nextPlatform} data`);
-   if(requestId!==requestSequence.current)return;
-   apply(nextPeriods);
-   setScopeOwner(payload.scope?.owner??null);
-   setProfileSets(current=>({...current,[nextPlatform]:payload[nextPlatform]?.profiles??[]}));
-   lastChecked.current[nextPlatform]=Date.now();
+  const url=`/api/dashboard?platform=${nextPlatform}`;
+  const accept=(payload:DashboardPayload|null)=>{
+   const next=payload?.[nextPlatform];
+   if(!next?.periods?.length)throw Error("Missing periods");
+   if(requestId!==requestSequence.current||controller.signal.aborted)return;
+   apply(next.periods);
+   setScopeOwner(payload?.scope?.owner??null);
+   setProfileSets(current=>({...current,[nextPlatform]:next.profiles??[]}));
    setSyncFailed(false);
-  }catch{if(requestId===requestSequence.current){setSyncFailed(true)}}
-  finally{window.clearTimeout(timeout);if(activeRequest.current===controller)activeRequest.current=null;if(requestId===requestSequence.current)setSyncing(false)}
+   setSyncing(false);
+   performance.clearMarks("upay:ready:"+nextPlatform);
+   performance.mark("upay:ready:"+nextPlatform);
+  };
+  try {
+   const snapshot=force?null:await readJson<DashboardPayload>(url+"&cacheOnly=1",controller.signal,12000);
+   if(snapshot?.value)accept(snapshot.value);
+   if(!snapshot?.value||snapshot.refresh){
+    accept((await readJson<DashboardPayload>(url,controller.signal,20000)).value);
+   }
+   if(requestId===requestSequence.current)lastChecked.current[nextPlatform]=Date.now();
+  }catch{if(requestId===requestSequence.current&&!controller.signal.aborted)setSyncFailed(true)}
+  finally{if(activeRequest.current===controller)activeRequest.current=null;if(requestId===requestSequence.current)setSyncing(false)}
  },[platform,platformAccess]);
  useEffect(()=>{
   let disposed=false,inFlight=false;
@@ -170,6 +198,7 @@ export default function Home(){
  const activityAsOf=end<lastDate?end:lastDate;
  const activity=useMemo(()=>agentActivity(periods.flatMap(p=>p.daily),activityAsOf),[periods,activityAsOf]);
  const activityLabels=lang==="zh"?{active:"活跃",attention:"需关注",inactive:"不活跃",observing:"数据观察期"}:{active:"Active",attention:"Needs attention",inactive:"Inactive",observing:"Observing"};
+ const ready=periods!==fallbackPeriods[platform];
  const isWallet=platform==="wallet";
  const displayedOwner=(rawOwner:string,name="")=>publicOwner(isWallet?"wallet":"business",rawOwner,name);
  const cumulativeLabel=isWallet?(lang==="zh"?"累计消费":"Cumulative consumption"):(lang==="zh"?"累计总金额":"Cumulative total amount");
@@ -232,12 +261,17 @@ export default function Home(){
  const target=overall.reduce((s,x)=>s+x.target,0),recharge=overall.reduce((s,x)=>s+x.recharge,0),cards=overall.reduce((s,x)=>s+x.cards,0),cardsVirtual=overall.reduce((s,x)=>s+virtualCards(x),0),cardsPhysical=overall.reduce((s,x)=>s+physicalCards(x),0),yesterday=overall.reduce((s,x)=>s+x.yesterday,0),elapsed=mode==="range"?countDays(start,end):countDays(period.start,end),totalDays=mode==="range"?countDays(start,end):new Date(+period.id.slice(0,4),+period.id.slice(5),0).getDate();
  const totals={target,recharge,cards,cardsVirtual,cardsPhysical,yesterday,rate:target?recharge/target:0,dailyNeed:Math.max(target-recharge,0)/Math.max(totalDays-elapsed,1),elapsed,totalDays};
  const daily=reports.map(r=>({date:r.date.slice(5).replace("-","/"),amount:r.details.filter(x=>ownerMatches(x.owner,x.name)).reduce((s,x)=>s+x.recharge,0)}));
- const trend=daily.map((x,i)=>({...x,actual:daily.slice(0,i+1).reduce((sum,row)=>sum+row.amount,0),target:totals.target*(i+1)/totals.totalDays}));
+ let running=0;
+ const trend=[];
+ for(const x of daily){
+  running+=x.amount;
+  trend.push({...x,actual:running,target:totals.target*(trend.length+1)/totals.totalDays});
+ }
  const contribution=[...overall].sort((a,b)=>b.recharge-a.recharge).map(x=>({...x,share:totals.recharge?x.recharge/totals.recharge:0}));
  const selectedContributionData=selectedContribution==null?undefined:contribution[selectedContribution];
  const attention=[...overall].filter(x=>x.target&&x.recharge/x.target<.7).sort((a,b)=>a.recharge/a.target-b.recharge/b.target).slice(0,5);
  const monthLabel=mode==="range"?`${start} — ${end}`:(lang==="zh"?period.label:new Intl.DateTimeFormat("en-US",{year:"numeric",month:"long"}).format(new Date(`${period.id}-01T00:00:00`)));
- const tip={background:"var(--panel)",border:"1px solid var(--line)",borderRadius:8,color:"var(--text)"};
+
  const logout=async(event:React.FormEvent)=>{
   event.preventDefault();if(logoutInProgress.current)return;
   logoutInProgress.current=true;setLoggingOut(true);setLogoutError(false);requestSequence.current++;activeRequest.current?.abort();activeRequest.current=null;
@@ -250,7 +284,7 @@ export default function Home(){
  const switchMonth=(id:string)=>{if(id==="all"){setMonth("all");setMode("range");setStart(historyStart);setEnd(lastDate);setOwner("全部BD");return}const next=periods.find(p=>p.id===id)!;setMonth(id);setStart(next.start);setEnd(next.end);setOwner("全部BD")};
  const switchMode=(nextMode:"mtd"|"range")=>{if(nextMode==="range"){setMode("range");setMonth("all");setStart(historyStart);setEnd(lastDate);return}const latest=defaultReportingPeriod(periods,reportingDate(platform));setMode("mtd");setMonth(latest.id);setStart(latest.start);setEnd(reportingEnd(latest,reportingDate(platform)))};
  const resetFilters=()=>{const latest=defaultReportingPeriod(periods,reportingDate(platform));setMonth(latest.id);setMode("mtd");setStart(latest.start);setEnd(reportingEnd(latest,reportingDate(platform)));setOwner("全部BD");setColumnSort(null);setSearch("");setView("BD")};
- const switchPlatform=(nextPlatform:Platform)=>{if(!platformAccess||!includesPlatform(platformAccess,nextPlatform))return;const next=defaultReportingPeriod(periodSets[nextPlatform],reportingDate(nextPlatform));if(nav==="lifecycle"&&nextPlatform!=="wallet")setNav("dashboard");setPlatform(nextPlatform);setMonth(next.id);setMode("mtd");setStart(next.start);setEnd(reportingEnd(next,reportingDate(nextPlatform)));setOwner("全部BD");setColumnSort(null);setView("BD");setSearch("")};
+ const switchPlatform=(nextPlatform:Platform)=>{if(nextPlatform===platform||!platformAccess||!includesPlatform(platformAccess,nextPlatform))return;const next=defaultReportingPeriod(periodSets[nextPlatform],reportingDate(nextPlatform));if(nav==="lifecycle"&&nextPlatform!=="wallet")setNav("dashboard");setSyncFailed(false);setSyncing(false);setPlatform(nextPlatform);setMonth(next.id);setMode("mtd");setStart(next.start);setEnd(reportingEnd(next,reportingDate(nextPlatform)));setOwner("全部BD");setColumnSort(null);setView("BD");setSearch("")};
  const state=(rate?:number)=>rate==null?[t.noTarget,"neutral"]:rate>=1?[t.above,"green"]:rate>=.7?[t.onTrack,"blue"]:rate>=.43?[t.watch,"amber"]:[t.behind,"red"];
  const SortTh=({label,sortKey}:{label:string;sortKey:SortKey})=>{const active=columnSort?.key===sortKey,ascending=active&&columnSort?.direction==="asc",Icon=active?(ascending?ArrowUp:ArrowDown):ArrowUpDown;return <th aria-sort={active?(ascending?"ascending":"descending"):"none"}><button type="button" className={`sort-header ${active?"active":""}`} onClick={()=>setColumnSort({key:sortKey,direction:active?(ascending?"desc":"asc"):(sortKey==="name"||sortKey==="owner"?"asc":"desc")})}><span>{label}</span><Icon size={12}/></button></th>};
  const activityState=(row:{name:string;owner:string;type?:string})=>{
@@ -297,13 +331,18 @@ export default function Home(){
   const link=document.createElement("a");link.href=url;link.download=`UPay-${isWallet?"UPW":"UPB"}-${mode==="mtd"?period.start:start}-${end}.xlsx`;document.body.appendChild(link);link.click();link.remove();window.setTimeout(()=>URL.revokeObjectURL(url),60000);
  };
  return <main className="dashboard-shell" id="top"><aside className="side-nav"><div className="brand"><Image src="/upay-logo.png" alt="UPay" width={31} height={31}/><strong>UPay</strong></div><p className="nav-caption">{lang==="zh"?"快速定位":"QUICK JUMP"}</p><nav><button className={`nav-link ${nav==="dashboard"?"active":""}`} onClick={()=>go("dashboard","BD")}><LayoutDashboard size={18}/>{t.dashboard}</button><button className={`nav-link ${nav==="entities"?"active":""}`} onClick={()=>go("entities","代理商")}><Waypoints size={18}/>{isWallet?(lang==="zh"?"代理商排名":"Agent ranking"):t.entities}</button>{isWallet&&canLifecycle&&<button className={`nav-link ${lifecycleNav?"active":""}`} title={lang==="zh"?"用户生命周期":"User lifecycle"} onClick={()=>{setNav("lifecycle");window.scrollTo(0,0)}}><Activity size={18}/>{lang==="zh"?"用户生命周期":"User lifecycle"}</button>}{canApiClients&&<button className={`nav-link ${nav==="clients"?"active":""}`} onClick={()=>{setClientsVisited(true);setNav("clients")}}><UsersRound size={18}/>{lang==="zh"?"API 客户更新":"API client update"}</button>}{<button className={`nav-link ${nav==="security"?"active":""}`} onClick={()=>go("security")}><ShieldCheck size={18}/>{lang==="zh"?"个人安全":"Personal security"}</button>}{canManageAccounts&&<button className={`nav-link ${nav==="accounts"?"active":""}`} onClick={()=>go("accounts")}><UsersRound size={18}/>{lang==="zh"?"账号管理":"Accounts"}</button>}</nav></aside>
- <div className="workspace"><div hidden={nav!=="clients"}>{canApiClients&&clientsVisited&&<ApiClientUpdate lang={lang} onLanguage={()=>setLang(lang==="en"?"zh":"en")}/>}</div><div style={{display:nav==="clients"?"none":"contents"}}><header className="topbar"><div className="title-block"><p className="eyebrow">UP OPERATIONS · {isWallet?"UPAY WALLET":"UP BUSINESS"}{isStaging&&<span className="staging-badge">{lang==="zh"?"测试环境":"STAGING"}</span>}</p><h1>{lifecycleNav?(lang==="zh"?"用户生命周期":"User lifecycle"):securityNav?securityTitle:<><em>{lang==="zh"?"趋势":"Trend"}</em> {lang==="zh"?"洞察":"Intelligence"}</>}</h1>{!securityNav&&!lifecycleNav&&<p className="subtitle">{t.sub}</p>}</div><div className="topbar-actions"><ThemeToggle lang={lang}/>{platformAccess&&<div className="platform-switch" aria-label={lang==="zh"?"平台切换":"Platform switch"}>{includesPlatform(platformAccess,"business")&&<button className={!isWallet?"selected":""} onClick={()=>switchPlatform("business")}>UP Business</button>}{includesPlatform(platformAccess,"wallet")&&<button className={isWallet?"selected":""} onClick={()=>switchPlatform("wallet")}>UPay Wallet</button>}</div>}<button className="language-button" aria-label={lang==="zh"?"切换为英文":"Switch to Chinese"} onClick={()=>setLang(lang==="zh"?"en":"zh")}>{t.language}</button>{!lifecycleNav&&syncing&&<span className="sync-status" role="status" aria-live="polite">{lang==="zh"?"正在核对最新数据…":"Checking latest data…"}</span>}{!lifecycleNav&&<button className="icon-button" aria-label={lang==="zh"?"刷新数据":"Refresh dashboard data"} title={syncFailed?(lang==="zh"?"最新数据暂未核对成功，点击重试；当前保留上次数据":"Latest check failed. Click to retry; previous data is retained."):(lang==="zh"?"重新读取所选平台数据":"Refresh selected platform data")} onClick={()=>{if(securityNav){const page=nav==="accounts"?"accounts":"security";setSecurityRefresh(old=>({...old,[page]:old[page]+1}));}else if(permissionError)window.location.reload();else void syncData(platform,true);}} disabled={!securityNav&&syncing}><RefreshCw size={17} className={syncing?"spin":""}/></button>}{!lifecycleNav&&canExport&&<DropdownMenu><DropdownMenuTrigger asChild><button className="export-button" type="button" aria-label={lang==="zh"?"选择导出格式":"Choose export format"}><Download size={17}/><span>{lang==="zh"?"导出":"Export"}</span><ChevronDown className="export-chevron" size={14}/></button></DropdownMenuTrigger><DropdownMenuContent align="end" className="export-menu"><DropdownMenuItem className="export-menu-item" onSelect={()=>window.setTimeout(()=>window.print(),0)}>{lang==="zh"?"导出 PDF":"Export PDF"}</DropdownMenuItem><DropdownMenuItem className="export-menu-item" onSelect={exportExcel}>{lang==="zh"?"导出 Excel":"Export Excel"}</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}<form method="post" action="/access/logout" onSubmit={logout}><button className="icon-button" type="submit" disabled={loggingOut} aria-label={lang==="zh"?"退出登录":"Sign out"} title={lang==="zh"?"退出登录":"Sign out"}>{loggingOut?<RefreshCw size={17} className="spin"/>:<LogOut size={17}/>}</button></form>{logoutError&&<span role="alert" className="sync-status">{lang==="zh"?"退出超时，请重试":"Sign-out failed. Please retry."}</span>}</div></header>
- <div hidden={nav!=="security"}>{securityVisited.security&&<SecurityPanel accounts={false} active={nav==="security"} refresh={securityRefresh.security} lang={lang} title={lang==="zh"?"个人安全":"Personal security"}/>}</div>
- <div hidden={nav!=="accounts"}>{canManageAccounts&&securityVisited.accounts&&<SecurityPanel accounts active={nav==="accounts"} refresh={securityRefresh.accounts} lang={lang} title={lang==="zh"?"账号管理":"Accounts"}/>}</div>
+ <div className="workspace"><div hidden={nav!=="clients"}>{canApiClients&&clientsVisited&&<ModuleBoundary lang={lang}><Suspense fallback={<p role="status">{lang==="zh"?"加载中…":"Loading…"}</p>}><ApiClientUpdate lang={lang} onLanguage={()=>setLang(lang==="en"?"zh":"en")}/></Suspense></ModuleBoundary>}</div><div style={{display:nav==="clients"?"none":"contents"}}><header className="topbar"><div className="title-block"><p className="eyebrow">UP OPERATIONS · {isWallet?"UPAY WALLET":"UP BUSINESS"}{isStaging&&<span className="staging-badge">{lang==="zh"?"测试环境":"STAGING"}</span>}</p><h1>{lifecycleNav?(lang==="zh"?"用户生命周期":"User lifecycle"):securityNav?securityTitle:<><em>{lang==="zh"?"趋势":"Trend"}</em> {lang==="zh"?"洞察":"Intelligence"}</>}</h1>{!securityNav&&!lifecycleNav&&<p className="subtitle">{t.sub}</p>}</div><div className="topbar-actions"><ThemeToggle lang={lang}/>{platformAccess&&<div className="platform-switch" aria-label={lang==="zh"?"平台切换":"Platform switch"}>{includesPlatform(platformAccess,"business")&&<button className={!isWallet?"selected":""} onClick={()=>switchPlatform("business")}>UP Business</button>}{includesPlatform(platformAccess,"wallet")&&<button className={isWallet?"selected":""} onClick={()=>switchPlatform("wallet")}>UPay Wallet</button>}</div>}<button className="language-button" aria-label={lang==="zh"?"切换为英文":"Switch to Chinese"} onClick={()=>setLang(lang==="zh"?"en":"zh")}>{t.language}</button>{!lifecycleNav&&ready&&syncing&&<span className="sync-status" role="status" aria-live="polite">{lang==="zh"?"正在核对最新数据…":"Checking latest data…"}</span>}{!lifecycleNav&&<button className="icon-button" aria-label={lang==="zh"?"刷新数据":"Refresh dashboard data"} title={syncFailed?(lang==="zh"?"最新数据暂未核对成功，点击重试；当前保留上次数据":"Latest check failed. Click to retry; previous data is retained."):(lang==="zh"?"重新读取所选平台数据":"Refresh selected platform data")} onClick={()=>{if(securityNav){const page=nav==="accounts"?"accounts":"security";setSecurityRefresh(old=>({...old,[page]:old[page]+1}));}else if(permissionError)window.location.reload();else void syncData(platform,true);}} disabled={!securityNav&&syncing}><RefreshCw size={17} className={syncing?"spin":""}/></button>}{!lifecycleNav&&ready&&canExport&&<DropdownMenu><DropdownMenuTrigger asChild><button className="export-button" type="button" aria-label={lang==="zh"?"选择导出格式":"Choose export format"}><Download size={17}/><span>{lang==="zh"?"导出":"Export"}</span><ChevronDown className="export-chevron" size={14}/></button></DropdownMenuTrigger><DropdownMenuContent align="end" className="export-menu"><DropdownMenuItem className="export-menu-item" onSelect={()=>window.setTimeout(()=>window.print(),0)}>{lang==="zh"?"导出 PDF":"Export PDF"}</DropdownMenuItem><DropdownMenuItem className="export-menu-item" onSelect={exportExcel}>{lang==="zh"?"导出 Excel":"Export Excel"}</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}<form method="post" action="/access/logout" onSubmit={logout}><button className="icon-button" type="submit" disabled={loggingOut} aria-label={lang==="zh"?"退出登录":"Sign out"} title={lang==="zh"?"退出登录":"Sign out"}>{loggingOut?<RefreshCw size={17} className="spin"/>:<LogOut size={17}/>}</button></form>{logoutError&&<span role="alert" className="sync-status">{lang==="zh"?"退出超时，请重试":"Sign-out failed. Please retry."}</span>}</div></header>
+ <div hidden={nav!=="security"}>{securityVisited.security&&<ModuleBoundary lang={lang}><Suspense fallback={<p role="status">{lang==="zh"?"加载中…":"Loading…"}</p>}><SecurityPanel accounts={false} active={nav==="security"} refresh={securityRefresh.security} lang={lang} title={lang==="zh"?"个人安全":"Personal security"}/></Suspense></ModuleBoundary>}</div>
+ <div hidden={nav!=="accounts"}>{canManageAccounts&&securityVisited.accounts&&<ModuleBoundary lang={lang}><Suspense fallback={<p role="status">{lang==="zh"?"加载中…":"Loading…"}</p>}><SecurityPanel accounts active={nav==="accounts"} refresh={securityRefresh.accounts} lang={lang} title={lang==="zh"?"账号管理":"Accounts"}/></Suspense></ModuleBoundary>}</div>
  {!securityNav&&permissionError&&<p role="alert">{lang==="zh"?"无法读取账号权限，请刷新。":"Unable to load account permissions. Please refresh."}</p>}
  {canLifecycle&&isWallet&&!lifecycleNav&&!securityNav&&<button className="crm-mobile" onClick={()=>setNav("lifecycle")}>{lang==="zh"?"用户生命周期":"User lifecycle"}</button>}
- {lifecycleNav&&<WalletLifecycle lang={lang} back={()=>go("dashboard","BD")}/>}
- {lifecycleNav || securityNav || !platformAccess ? null : <>
+ {lifecycleNav&&<ModuleBoundary lang={lang}><Suspense fallback={<p role="status">{lang==="zh"?"加载中…":"Loading…"}</p>}><WalletLifecycle lang={lang} back={()=>go("dashboard","BD")}/></Suspense></ModuleBoundary>}
+ {!lifecycleNav&&!securityNav&&!permissionError&&!ready&&<section className="dashboard-pending" role="status">
+  <p>{syncFailed?(lang==="zh"?"看板加载失败，请重试。":"Dashboard unavailable. Please retry."):(lang==="zh"?"正在加载看板…":"Loading dashboard…")}</p>
+  {syncFailed?<button onClick={()=>{setSyncFailed(false);void syncData(platform,true)}}>{lang==="zh"?"重试":"Retry"}</button>:<><div aria-hidden="true"><i/><i/><i/><i/></div><form action="/" method="get"><button type="submit">{lang==="zh"?"重新加载":"Reload page"}</button></form></>}
+ </section>}
+ {!securityNav&&!lifecycleNav&&ready&&syncFailed&&<p role="alert">{lang==="zh"?"刷新失败，保留上次数据，数据截至 ":"Refresh failed. Showing previous data through "}{lastDate}</p>}
+ {lifecycleNav || securityNav || !platformAccess || !ready ? null : <>
  <section className="control-row">
   <div className="filter-controls">
    <label className="filter-field"><span>{t.month}</span><FilterSelect ariaLabel={t.month} value={month} onChange={switchMonth} options={[{value:"all",label:t.allPeriods},...periods.map(p=>({value:p.id,label:lang==="zh"?p.label:new Intl.DateTimeFormat("en-US",{year:"numeric",month:"long"}).format(new Date(`${p.id}-01T00:00:00`))}))]}/></label>
@@ -315,9 +354,9 @@ export default function Home(){
   <div className="filter-utilities"><div className="filter-actions"><button className="reset-button" onClick={resetFilters}><RotateCcw size={14}/>{t.reset}</button><div className="search-box"><Search size={16}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder={isWallet?(lang==="zh"?"搜索 BD 或代理商":"Search BD or agent"):t.search}/></div></div></div>
  </section>
  <section className="kpi-strip"><Kpi label={t.target} value={money(totals.target)} hint={mode==="range"?`${monthLabel} · ${t.dateHint}`:`${monthLabel} · ${t.targetHint}`} icon={<Activity size={19}/>}/><Kpi label={mode==="mtd"?cumulativeLabel:periodLabel} value={money(totals.recharge)} hint={`${t.asOf} ${end}`} icon={<BarChart3 size={19}/>}/><Kpi label={t.rate} value={`${(totals.rate*100).toFixed(1)}%`} hint={isWallet?`${t.asOf} ${end}`:`${t.virtualCards} ${number(totals.cardsVirtual)} · ${t.physicalCards} ${number(totals.cardsPhysical)}`} icon={<Activity size={19}/>} accent/><Kpi label={mode==="mtd"?t.dailyNeed:t.days} value={mode==="mtd"?money(totals.dailyNeed):String(reports.length)} hint={mode==="mtd"?`${totals.totalDays-totals.elapsed} ${lang==="zh"?"天后截止":"days remaining"}`:t.dateHint} icon={<Zap size={19}/>}/></section>
- <section className="analytics-grid" id="trend"><article className="chart-panel trend-chart"><header><div><p className="eyebrow">PERFORMANCE TREND</p><h2>{isWallet?(lang==="zh"?"累计消费趋势":"Cumulative consumption trend"):(lang==="zh"?"累计总金额趋势":"Cumulative total amount trend")}</h2></div><div className="legend"><span className="actual">{isWallet?(lang==="zh"?"实际累计消费":"Actual consumption"):(lang==="zh"?"实际累计总金额":"Actual total amount")}</span><span className="pace">{t.targetPace}</span></div></header><div className="chart-body">{mounted&&<ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}><AreaChart data={trend}><CartesianGrid stroke="var(--chart-grid, #173033)" vertical={false}/><XAxis dataKey="date" stroke="var(--chart-axis, #71898a)" fontSize={11} tickLine={false}/><YAxis stroke="var(--chart-axis, #71898a)" fontSize={11} tickLine={false} axisLine={false} tickFormatter={v=>`${(v/1e6).toFixed(0)}M`}/><Tooltip contentStyle={tip} formatter={v=>money(Number(v))}/><Area type="monotone" dataKey="target" stroke="#a9bab7" fill="transparent" strokeDasharray="5 5" strokeWidth={2}/><Area type="monotone" dataKey="actual" stroke="var(--mint)" fill="var(--chart-fill, #143b35)" strokeWidth={3}/></AreaChart></ResponsiveContainer>}</div><footer><span>{t.target} <b>{money(totals.target)}</b></span><span>{t.gap} <b className={totals.target>totals.recharge?"negative":"positive"}>{money(Math.max(totals.target-totals.recharge,0))}</b></span></footer></article>
- <article className="chart-panel contribution"><header><div><p className="eyebrow">CONTRIBUTION</p><h2>{t.contribution}</h2></div></header><div className="contribution-body"><div className="donut-wrap">{mounted&&<ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}><PieChart><Pie data={contribution} dataKey="recharge" nameKey="name" innerRadius={38} outerRadius={57} paddingAngle={1} stroke="none" onMouseEnter={(_,index)=>setSelectedContribution(index)}>{contribution.map((_,i)=><Cell key={i} fill={colors[i%colors.length]} opacity={selectedContribution==null||selectedContribution===i?1:.32}/>)}</Pie></PieChart></ResponsiveContainer>}<div><strong>{money(selectedContributionData?.recharge??totals.recharge)}</strong><span>{selectedContributionData?.name??(isWallet?(lang==="zh"?"总消费":"Total consumption"):(lang==="zh"?"总金额":"Total amount"))}</span></div></div><div className="contribution-list">{contribution.map((x,i)=><button type="button" className={selectedContribution===i?"active":""} key={x.name} onClick={()=>setSelectedContribution(selectedContribution===i?null:i)}><i style={{background:colors[i%colors.length]}}/><b title={x.name}>{x.name}</b><span>{(x.share*100).toFixed(1)}%</span><em>{money(x.recharge)}</em></button>)}</div></div></article>
- <article className="chart-panel daily-chart"><header><div><p className="eyebrow">DAILY VELOCITY</p><h2>{isWallet?(lang==="zh"?"每日消费金额":"Daily consumption"):(lang==="zh"?"每日总金额":"Daily total amount")}</h2></div><div className="daily-summary"><strong>{money(totals.yesterday)}</strong><span>{t.compared}</span></div></header><div className="chart-body">{mounted&&<ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}><BarChart data={daily}><CartesianGrid stroke="var(--chart-grid, #173033)" vertical={false}/><XAxis dataKey="date" stroke="var(--chart-axis, #71898a)" fontSize={11} tickLine={false}/><YAxis stroke="var(--chart-axis, #71898a)" fontSize={11} tickLine={false} axisLine={false} tickFormatter={v=>`${Math.round(v/1000)}K`}/><Tooltip contentStyle={tip} formatter={v=>money(Number(v))}/><Bar dataKey="amount" fill="var(--mint)" radius={[2,2,0,0]}/></BarChart></ResponsiveContainer>}</div></article>
+ <section className="analytics-grid" id="trend"><article className="chart-panel trend-chart"><header><div><p className="eyebrow">PERFORMANCE TREND</p><h2>{isWallet?(lang==="zh"?"累计消费趋势":"Cumulative consumption trend"):(lang==="zh"?"累计总金额趋势":"Cumulative total amount trend")}</h2></div><div className="legend"><span className="actual">{isWallet?(lang==="zh"?"实际累计消费":"Actual consumption"):(lang==="zh"?"实际累计总金额":"Actual total amount")}</span><span className="pace">{t.targetPace}</span></div></header><div className="chart-body">{mounted&&<ModuleBoundary lang={lang}><Suspense fallback={null}><Trend {...{trend}}/></Suspense></ModuleBoundary>}</div><footer><span>{t.target} <b>{money(totals.target)}</b></span><span>{t.gap} <b className={totals.target>totals.recharge?"negative":"positive"}>{money(Math.max(totals.target-totals.recharge,0))}</b></span></footer></article>
+ <article className="chart-panel contribution"><header><div><p className="eyebrow">CONTRIBUTION</p><h2>{t.contribution}</h2></div></header><div className="contribution-body"><div className="donut-wrap">{mounted&&<ModuleBoundary lang={lang}><Suspense fallback={null}><Contribution {...{contribution,colors,selectedContribution,setSelectedContribution}}/></Suspense></ModuleBoundary>}<div><strong>{money(selectedContributionData?.recharge??totals.recharge)}</strong><span>{selectedContributionData?.name??(isWallet?(lang==="zh"?"总消费":"Total consumption"):(lang==="zh"?"总金额":"Total amount"))}</span></div></div><div className="contribution-list">{contribution.map((x,i)=><button type="button" className={selectedContribution===i?"active":""} key={x.name} onClick={()=>setSelectedContribution(selectedContribution===i?null:i)}><i style={{background:colors[i%colors.length]}}/><b title={x.name}>{x.name}</b><span>{(x.share*100).toFixed(1)}%</span><em>{money(x.recharge)}</em></button>)}</div></div></article>
+ <article className="chart-panel daily-chart"><header><div><p className="eyebrow">DAILY VELOCITY</p><h2>{isWallet?(lang==="zh"?"每日消费金额":"Daily consumption"):(lang==="zh"?"每日总金额":"Daily total amount")}</h2></div><div className="daily-summary"><strong>{money(totals.yesterday)}</strong><span>{t.compared}</span></div></header><div className="chart-body">{mounted&&<ModuleBoundary lang={lang}><Suspense fallback={null}><Daily {...{daily}}/></Suspense></ModuleBoundary>}</div></article>
  <article className="attention-panel"><header><div><p className="eyebrow">ACTION QUEUE</p><h2>{t.attention}</h2></div><button onClick={()=>go("team","BD")}>{t.seeAll} →</button></header><div className="attention-list">{attention.length?attention.map((x,i)=><button key={x.name} onClick={()=>{setSearch(x.name);go("team","BD")}}><i className={i<2?"high":"medium"}>!</i><span><b>{x.name}</b><small>{lang==="zh"?`月度进度仅 ${(x.recharge/x.target*100).toFixed(1)}%`:`Monthly progress is ${(x.recharge/x.target*100).toFixed(1)}%`}</small></span><time>{end}</time></button>):<p className="empty-note">{t.none}</p>}</div></article></section>
  <section className="ranking-panel" id="ranking">
   <header><div><p className="eyebrow">LEADERBOARD</p><h2>{t.ranking}</h2></div><div className="view-tabs">{availableViews.map(x=><button key={x} className={view===x?"selected":""} onClick={()=>{setView(x);setColumnSort(null)}}>{x==="BD"?"BD":x==="总体"?t.overall:x==="代理商"?t.agents:t.api}</button>)}</div></header>
