@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { WalletProfiles, type ProfileMeta } from "./wallet-profiles";
 import { WalletSegments, type SegmentMeta } from "./wallet-segments";
+import { WalletSpendChange } from "./wallet-spend-change";
 import { RefreshCw } from "lucide-react";
 
 type Period = {
@@ -56,7 +57,7 @@ export function WalletLifecycle({lang,back}:{lang:string;back:()=>void}) {
     }).catch(()=>{if(!ac.signal.aborted)setFailed(true)});
     return ()=>ac.abort();
   },[reload]);
-  const tabs=[t("消费活跃","Activity"),t("新客转化","Activation"),t("留存与预警","Retention & alerts"),t("数据覆盖","Coverage"),t("用户分群","Segments"),...(data?.profiles?[t("用户 360°","User 360°")]:[])];
+  const tabs=[t("消费活跃","Activity"),t("新客转化","Activation"),t("留存与预警","Retention & alerts"),t("数据覆盖","Coverage"),t("用户分群","Segments"),...(data?.profiles?[t("用户 360°","User 360°"), t("消费变化","Spend changes")]:[])];
   const metrics=[t("消费人数","Spenders"),t("消费笔数","Purchases"),t("消费金额 · USDT","Spend · USDT")];
   const first=data?.daily[0][0]??"";
   const last=data?.end??"";
@@ -136,6 +137,7 @@ export function WalletLifecycle({lang,back}:{lang:string;back:()=>void}) {
       </>}
       <article><div className="lc-row"><h2>{t("注册后指定日消费率","Purchase rate on day N")}</h2>{registrationFilter}</div><p>{cohortNote} · {t("当天消费人数 ÷ 已到该日的注册人数，与累计首刷率分开计算。","Spenders on the exact calendar day / eligible registrations.")}</p>
       <div className="lc-cards">{groups.length>0&&retention.map(([n,u,r])=><div key={n}>D{n}<strong>{u?rate(r,u):pending}</strong><small>{u?r+" / "+u:"—"}</small></div>)}</div></article></>}
+    {tab===6&&data.profiles&&<WalletSpendChange key={data.profiles.batch} lang={lang} end={data.end} meta={data.profiles} ranges={data.ranges}/>}
     {tab===5&&data.profiles&&<WalletProfiles key={data.profiles.batch} lang={lang} end={data.end} meta={data.profiles}/>}
     {tab===4&&<WalletSegments lang={lang} end={data.end} meta={data.segments}/>}
     {tab===3&&<article><h2>{t("数据来源与缺口","Sources and gaps")}</h2>

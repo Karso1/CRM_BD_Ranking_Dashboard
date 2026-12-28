@@ -1,16 +1,14 @@
 "use client";
 import {useMemo,useState} from "react";
 
-export type ProfileMeta={batch:string;count:number;matched:number};
-type Match="parent"|"master"|"exception"|"unmapped"|"missing";
-type Profile=[string,string,string,string,Match,number|null,number[],[string,number,number][],[string,string][]];
-type Batch={end:string;applicationDays:string[];rows:Profile[]};
+import {readProfileBatch, type Profile, type ProfileBatch, type ProfileMeta} from "@/lib/wallet-profile-batch";
+export type {ProfileMeta} from "@/lib/wallet-profile-batch";
 const number=(n:number)=>n.toLocaleString("en-US",{maximumFractionDigits:2});
 const pageSize=10;
 
 export function WalletProfiles({lang,end,meta}:{lang:string;end:string;meta:ProfileMeta}){
   const t=(cn:string,en:string)=>lang==="zh"?cn:en;
-  const [batch,setBatch]=useState<Batch|null>(null);
+  const [batch,setBatch]=useState<ProfileBatch|null>(null);
   const [status,setStatus]=useState(""),[query,search]=useState(""),[bd,owner]=useState("");
   const [tag,segment]=useState(""),[page,turn]=useState(0),[selected,choose]=useState(0);
   const day=(n:number)=>new Date(Date.parse(end)-n*86400000).toISOString().slice(0,10);
@@ -31,12 +29,7 @@ export function WalletProfiles({lang,end,meta}:{lang:string;end:string;meta:Prof
   async function load(file:File){
     clear();setStatus("loading");
     try{
-      const bytes=await file.arrayBuffer();
-      const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
-      if(hash!==meta.batch)throw Error();
-      const data:Batch=JSON.parse(new TextDecoder().decode(bytes));
-      if(data.end!==end||data.rows.length!==meta.count)throw Error();
-      setBatch(data);setStatus("");
+      setBatch(await readProfileBatch(file,end,meta));setStatus("");
     }catch{setStatus("error")}
   }
   const labels=[t("高频中断","Paused"),t("频次下降","Frequency drop"),t("金额下降","Spend drop"),t("高消费","Top spenders"),t("沉睡回流","Reactivated")];

@@ -3,7 +3,7 @@ import "./globals.css";
 import { AppThemeProvider } from "@/components/theme-toggle";
 
 export const metadata: Metadata = {
-  title: "UPay Operations Platform",
+  title: "UPay CLM",
   description: "A unified dashboard for UP Business, UPay Wallet, BD performance, and agent relationships.",
   other: {
     "codex-preview": "development",

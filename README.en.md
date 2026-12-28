@@ -1,4 +1,4 @@
-# UPay Operations Dashboard and User Lifecycle
+# UPay CLM | Customer Lifecycle Management
 
 [中文](README.md) · [Production](https://upaydashboard.com/) · [Staging](https://staging.upaydashboard.com/) · [Operator guide in Chinese](tools/daily-operations/00-先看这里.md)
 
@@ -109,6 +109,14 @@ Profiles combine the relationship baseline and updates, captured registrations, 
 | Missing relationship | Another source has the UID but no valid relationship was found | Baseline coverage and incremental exports |
 
 Configured staff outside the published BD roster roll up to UPay. The last two cases stay **Unassigned** in profiles. The batch reflects its current configuration. Historical ownership at transaction time cannot be inferred. Matched counts include in-house users.
+
+## Spending change and follow-up
+
+Open **UPay Wallet → User lifecycle → Spend changes** and choose the last 7, 14 or 30 days. The published transaction cutoff ends the current window. Compare it with the immediately preceding window of equal length using the lifecycle spending definition in USDT.
+
+The header shows actual aggregates. Open the matching `UPW-360-YYYY-MM-DD.json` to drill into users with spending in both periods, prior only or current only. The list ranks the largest declines first and filters by UID, BD and decline. Select a UID to see prior spend, current spend, change and ownership, then log a follow-up as to review, contacted or closed. Unresolved ownership stays unassigned. Percentage change is omitted for a zero prior amount.
+
+The browser checks the profile digest and reads the file locally. Follow-up history is stored by UID in this browser with separate sample and real records. Staging and production keep separate histories. Another browser or device has its own storage, and clearing site data removes the history. Avoid sensitive notes on shared devices. The feature uses existing daily profiles. [Spending change view](components/wallet-spend-change.tsx) · [Calculation and batch validation](lib/wallet-profile-batch.ts)
 
 ## Metric definitions
 

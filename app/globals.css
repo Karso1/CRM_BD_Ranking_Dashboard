@@ -330,3 +330,15 @@ html[data-theme="light"] .wallet-sync-notice{background:#e9f7ef;color:#176446;bo
 .lc .segment-tools select{border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--text);padding:9px}
 .lc .profile-grid summary{cursor:pointer;margin-top:16px;color:var(--mint)}
 @media(max-width:800px){.lc .profile-grid{grid-template-columns:100%}.lc .profile-grid article:first-child{max-height:240px;overflow:auto}}
+
+.lc .clm-change-group{text-align:left;padding:14px;white-space:normal}
+.lc .clm-change-group strong{font-size:clamp(16px,1.55vw,25px)}
+.lc .clm-table{overflow-x:auto;margin-bottom:12px}
+.lc .segment-tools input[type=checkbox]{width:auto;padding:0}
+.lc .clm-followup{margin-top:24px;border-top:1px solid var(--line);padding-top:14px}
+.lc .clm-followup form{display:grid;gap:12px;max-width:720px;margin-top:14px}
+.lc .clm-followup select,.lc .clm-followup textarea{padding:8px;border:1px solid var(--line);border-radius:7px;color:var(--text);background:var(--panel);font:inherit}
+.lc .clm-followup textarea{width:100%;display:block;margin-top:5px;resize:vertical}
+.lc .clm-followup ul{list-style:none;margin:16px 0 0;padding:0}
+.lc .clm-followup li{padding:12px 0;border-bottom:1px solid var(--line)}
+.lc .clm-followup li p{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:6px}

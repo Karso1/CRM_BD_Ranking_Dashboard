@@ -99,10 +99,10 @@ export function privateResponse(response: Response): Response {
 
 type Language = "en" | "zh";
 const loginWords = {
-  en: { title: "Welcome to UPay", subtitle: "Sign in to your dashboard.", username: "Username", password: "Password", submit: "Sign in",
+  en: { title: "Welcome to UPay CLM", subtitle: "Sign in to your dashboard.", username: "Username", password: "Password", submit: "Sign in",
     unavailable: "Sign-in is temporarily unavailable. Please try again later.", limited: "Too many attempts. Please wait a minute and try again.",
     stagingLimited: "Too many attempts. Wait 15 minutes and try again.", invalid: "Incorrect username or password.", large: "Request too large. Please try again." },
-  zh: { title: "欢迎使用 UPay", subtitle: "登录以访问数据看板。", username: "用户名", password: "密码", submit: "登录",
+  zh: { title: "欢迎使用 UPay CLM", subtitle: "登录以访问数据看板。", username: "用户名", password: "密码", submit: "登录",
     unavailable: "暂时无法登录，请稍后重试。", limited: "尝试次数较多，请等待一分钟后重试。",
     stagingLimited: "尝试次数较多，请等待 15 分钟后重试。", invalid: "用户名或密码不正确。", large: "请求过大，请重新输入。" },
 };
@@ -131,7 +131,7 @@ select.addEventListener("change",()=>{mode=select.value;try{localStorage.setItem
 })()</script>` : "";
   return privateResponse(new Response(`<!doctype html><html lang="${lang === "zh" ? "zh-CN" : "en"}"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex, nofollow"><link rel="icon" type="image/png" href="/upay-logo.png"><title>UPay Operations Platform · ${t.submit}</title>
+<meta name="robots" content="noindex, nofollow"><link rel="icon" type="image/png" href="/upay-logo.png"><title>UPay CLM · ${t.submit}</title>
 ${themeScript}<style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#e8f4f0;background:#061214}
 *{box-sizing:border-box}body{margin:0;min-height:100svh;display:grid;place-items:center;padding:24px;background:radial-gradient(ellipse at 50% 12%,#12342e 0,transparent 55%)}
@@ -151,7 +151,7 @@ html[data-theme="light"] label,html[data-theme="light"] p,html[data-theme="light
 html[data-theme="light"] .brand{color:#087f61}html[data-theme="light"] .languages{border-color:#c6d9dc}
 html[data-theme="light"] .languages a[aria-current="page"]{background:#e2f3eb;color:#087f61}
 html[data-theme="light"] button{background:#087f61;color:#fff}html[data-theme="light"] .error{background:#fce5e5;color:#932e36}` : ""}
-</style></head><body><main><header><div class="brand"><img src="/upay-logo.png" alt="UPay" width="43" height="43">UPay</div>
+</style></head><body><main><header><div class="brand"><img src="/upay-logo.png" alt="UPay" width="43" height="43">UPay CLM</div>
 ${appearance ? `<div class="login-tools">${themeControl}` : ""}<nav class="languages" aria-label="${lang === "zh" ? "语言" : "Language"}"><a href="/access?lang=en" lang="en" ${lang === "en" ? 'aria-current="page"' : ""}>EN</a><a href="/access?lang=zh" lang="zh-CN" ${lang === "zh" ? 'aria-current="page"' : ""}>中文</a></nav>${appearance ? "</div>" : ""}</header>
 <h1>${t.title}</h1><p>${t.subtitle}</p>
 ${error ? `<div class="error" role="alert">${t[error]}</div>` : ""}
