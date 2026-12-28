@@ -229,10 +229,7 @@ def apply_owner_exceptions(population: pd.DataFrame) -> pd.DataFrame:
     return population
 
 
-def create_backfill(input_dir: Path, configuration_book: Path, output_dir: Path, config: dict, start: str | None, end: str | None) -> Path:
-    relation_path, cards_path, transaction_paths = source_files(input_dir)
-    mapping, monthly_targets, allowed_bds = load_configuration(configuration_book)
-
+def resolve_population(relation_path: Path, mapping: pd.DataFrame) -> pd.DataFrame:
     relation = read_relationship_with_updates(relation_path)
     require_columns(relation, ["用户UID", "总代UID", "上一级UID", "注册时间"], relation_path.name)
     relation = relation[["用户UID", "总代UID", "上一级UID", "注册时间"]].copy()
@@ -252,6 +249,14 @@ def create_backfill(input_dir: Path, configuration_book: Path, output_dir: Path,
     population["bd"] = population.parent_bd.combine_first(population.master_bd)
     population["agent"] = population.parent_agent.combine_first(population.master_agent)
     population = apply_owner_exceptions(population)
+    return population
+
+
+def create_backfill(input_dir: Path, configuration_book: Path, output_dir: Path, config: dict, start: str | None, end: str | None) -> Path:
+    relation_path, cards_path, transaction_paths = source_files(input_dir)
+    mapping, monthly_targets, allowed_bds = load_configuration(configuration_book)
+
+    population = resolve_population(relation_path, mapping)
     mapped_users = population[population.bd.notna()].copy()
     # Keep every user that can be related to a master UID. Transactions with an
     # unknown master (or no relation row) are deliberately retained later as

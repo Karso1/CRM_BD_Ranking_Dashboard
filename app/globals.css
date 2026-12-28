@@ -325,3 +325,8 @@ html[data-theme="light"] .wallet-sync-notice{background:#e9f7ef;color:#176446;bo
 .dashboard-pending a,.dashboard-pending button{color:var(--mint);text-decoration:underline;cursor:pointer}
 @media(prefers-reduced-motion:no-preference){.dashboard-pending i{animation:dashboard-loading 2s linear infinite}}
 @keyframes dashboard-loading{to{background-position:-200% 0}}
+.lc .profile-grid{display:grid;grid-template-columns:minmax(240px,26%) minmax(0,1fr);gap:14px;align-items:start}
+.lc .profile-pick{display:flex;justify-content:space-between;width:100%;margin-bottom:6px}
+.lc .segment-tools select{border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--text);padding:9px}
+.lc .profile-grid summary{cursor:pointer;margin-top:16px;color:var(--mint)}
+@media(max-width:800px){.lc .profile-grid{grid-template-columns:100%}.lc .profile-grid article:first-child{max-height:240px;overflow:auto}}

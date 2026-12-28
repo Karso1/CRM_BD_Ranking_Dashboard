@@ -77,3 +77,9 @@ python3 tools/upw-download/lifecycle.py /path/to/upw-crm-batch.json --match-inst
 - 正式站和测试站支持主账号及获授生命周期权限且可访问 UPW 的账号。单独发布 `staging-crm.json` 汇总及 `staging-segments.json` 演示数据。编号和明细为模拟数据。选择对应的本机 JSON 后由浏览器校验 SHA-256，切换页面或清除视图即卸载。下载覆盖当前组全部匹配行。生成本地快照不会自动发布。
 
 消费活跃和留存预警共用消费起止日，比较紧邻之前的等长区间，包含首尾两日。连续 60 天共生成 1,830 个区间，仅发布汇总。区间内按 UID 去重，前期覆盖不足时隐藏对比和预警。新客转化及指定日留存共用注册日期筛选，观察终点仍为交易截止日。用户分群名单沿用原有固定窗口。
+
+### UPW 用户 360° / User profiles
+
+运行 03-UPW-导入CRM批次.command 后，在对应环境的用户生命周期 → 用户 360° 选择同批次的 `.local/UPW用户分群/UPW-360-YYYY-MM-DD.json`。真实文件仅在本机读取，请勿上传或提交。网页核对 SHA-256、截止日及人数，切走时清除视图。归属按当前配置，上一级 UID 优先，再查总代并应用看板例外。未匹配和缺关系均待核对。消费为截止日往前含当天 60 天，申请仅看已覆盖日期，卡片取已激活、未激活、已注销中的最高优先状态。
+
+Run the 03 CRM import and open the matching local file under User lifecycle → User 360°. Keep it private. Publish only verified aggregates and simulated lists. The browser checks the hash, date and row count. Attribution uses the current direct-parent mapping before the master mapping and applies dashboard exceptions. Unresolved users remain unassigned. Spending spans 60 inclusive days. Application history is partial and card status prioritizes active over inactive over closed.

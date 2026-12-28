@@ -1,207 +1,107 @@
-# UPay Operations Platform
+# UPay Operations Dashboard and User Lifecycle
 
-[中文](README.md) · [Production](https://upaydashboard.com/) · [Staging](https://staging.upaydashboard.com/)
+[中文](README.md) · [Production](https://upaydashboard.com/) · [Staging](https://staging.upaydashboard.com/) · [Operator guide in Chinese](tools/daily-operations/00-先看这里.md)
 
-This project turns UP Business (UPB) and UPay Wallet (UPW) exports, agent relationships and targets into traceable operating metrics, authenticated dashboards and a client-onboarding view. This guide reflects the **source and release state on 2026-11-26**. Dated investigations describe historical states; this README and current implementation take precedence.
+The dashboard helps operators identify who contributed to performance, which users need follow-up and how to trace a metric to its source. UP Business (UPB) and UPay Wallet (UPW) have separate performance calculations. User lifecycle analysis currently covers UPW. Use Finance records for settlement.
 
-The system has three parts: **local acquisition/calculation, controlled data publication, and cloud dashboards/account management**. The API client module is now available in both environments. Full approval histories, comment synchronization and automated lifecycle workflows remain future work. This is an operations tool, not a financial ledger or replacement for Lark approvals.
+## Choose a workflow
 
-## Shipped capabilities
+| Task | Where to start | Check first |
+| --- | --- | --- |
+| Review results, targets and contributions | Select platform → Overview or Agent ranking | Cutoff date, BD scope and inclusion of in-house business |
+| Investigate a user or agent | UPay Wallet → User lifecycle → User 360° | Open the matching local file to replace sample details |
+| Identify users for follow-up | Retention & alerts or Segments | Source coverage, observation window and batch |
+| Check onboarding | API client update | Request number, current step, submission date and owner |
+| Grant access | Account management → Edit account | Platform, data scope and additional permissions |
 
-- UPB missing-day detection, six daily sources, including four consumption channels, large-export splitting, refreshed successful manual-card mapping snapshots, validation and installation.
-- UPW exports cards, daily transactions and relationship segments through the existing signed-in Chrome. Local import validates, backs up, merges UID deltas and updates coverage.
-- Fast and full calculation modes for both platforms; independent staging/production resources; production publication reuses accepted outputs.
-- Month/range/BD filters, trends, contribution, agent/API rankings, profiles, activity and permission-controlled exports. All-history defaults to the available range beginning 2026-01-01.
-- API client details, status/current-step/BD filters, complete status counts, clickable count filters, submitted-date and application-age sorting. Excel updates originate from the desktop tool, not the website.
-- Administrator TOTP, initial-password changes, personal security, web account management, editable access scopes/feature permissions and device-authorized primary-account recovery in both environments.
-- Shared navigation, English/Chinese and system/light/dark appearance on login and business pages, with separate theme preferences per environment.
+## User 360° and BD attribution
 
-Latest release: [production release record](docs/PRODUCTION_RELEASE_2026-11-26_CN.md). A Git push, website deployment and business-data publication are distinct operations; pushing source does not automatically perform the other two.
+1. Open **UPay Wallet → User lifecycle → User 360°**. The header shows actual population and attribution counts. The initial DEMO records contain simulated IDs, agents and spending.
+2. On an authorized computer, choose **Open local profiles** and select `tools/upw-download/.local/UPW用户分群/UPW-360-YYYY-MM-DD.json` for the displayed date. The Segments tab uses a separate file named `UPW-YYYY-MM-DD.json`.
+3. Enter an exact UID, search by agent name or filter by BD and segment. Select a user to inspect registration age, agent, matching rule, card state, available applications and daily spending. The last seven days, prior seven days, last 30 days and last 60 days all end relative to the snapshot cutoff.
+4. Select **Clear local view** or leave the profile tab. The browser verifies SHA-256, date and row count in memory. The file stays on the device. Rebuilding on the same day can change the digest. Recover the matching file if the application rejects a batch.
 
-## 1. End-to-end architecture
+Profiles combine the relationship baseline and updates, captured registrations, cards, applications and purchases by UID. Population counts the union of these sources. To measure new signups, use registration cohorts. Card state prioritizes active, then inactive, then closed. Distinguish an unverified card snapshot, missing application days and immature cohorts from observed zeroes.
+
+| Attribution | Rule | What to inspect |
+| --- | --- | --- |
+| Direct parent | A configured direct parent takes precedence | Parent UID in the export and its mapping |
+| Master agent | Used when there is no direct match | Master UID and configured agency |
+| Owner exception | A dashboard exception adjusts BD while retaining the agent | Shared attribution function and relationship row |
+| No configured match | Relationship exists but neither key matches | Agency configuration |
+| Missing relationship | Another source has the UID but no valid relationship was found | Baseline coverage and incremental exports |
+
+Configured staff outside the published BD roster roll up to UPay. The last two cases stay **Unassigned** in profiles. The batch reflects its current configuration. Historical ownership at transaction time cannot be inferred. Matched counts include in-house users.
+
+## Metric definitions
+
+| Module | Calculation |
+| --- | --- |
+| UPB · UTC+0 | Recharge-mode business uses successful recharges by creation date. Shared-mode business uses channel net spending. Successful cards with positive opening fees count on success date, falling back to application date. The manual snapshot supplements card-to-agent mapping. |
+| UPW performance · UTC+8 | Use completed card ledger entries for purchases plus ATM withdrawals less refunds. Deduplicate registrations by user and successful cards by card ID on creation date. |
+| UPW lifecycle · UTC+8 | Count purchases only, using USDT outflow from the card ledger. Deduplicate UIDs across each selected range. This metric can differ from net spending on the leaderboard. |
+| Activity and alerts | Choose an inclusive interval within 60 consecutive days. Compare with the immediately preceding interval of equal length only when fully covered. |
+| Activation and retention | Group complete registration days. Observe applications, approvals and first purchases within 24, 72 or 168 hours. Approval time is estimated from status and update time. D1, D7, D14 and D30 require a purchase on that specific calendar day. |
+
+Segments can overlap. **Paused** requires at least three purchases in the prior seven days and none in the latest seven. **Frequency drop** uses the same prior minimum and a positive recent count at most half the previous count. **Spend drop** requires positive previous spend, recent activity and a drop of at least 50%. **Top spenders** includes the top 10% by 30-day amount, rounded up with ties. **Reactivated** requires a purchase in the last seven days after at least 30 complete inactive days, with both purchases visible within the 60-day window.
+
+## Data flow
 
 ```mermaid
-flowchart LR
-  A[UPB backend / existing UPW Chrome] --> B[Exports and manifests]
-  B --> C[Local validation / backup / raw archive]
-  R[Relationships / targets / UID deltas] --> D[Python ETL and quality reports]
-  C --> D
-  D --> E[Staging CSVs and acceptance receipt]
-  E --> F[Staging Sheets / Apps Script]
-  F --> G[Staging Worker / KV / website verification]
-  G --> H[Human acceptance]
-  H --> I[Promote identical accepted outputs]
-  I --> J[Production Sheets / Apps Script / KV]
-  J --> K[Server-scoped dashboard]
-  X[Lark approval Excel] --> Y[Local client merge / backup / readback]
-  Y --> Z[Environment-specific CRM KV]
-  Z --> K
-  S[Independent account/session Durable Objects] --> K
+flowchart TD
+  A[Back-office exports] --> B[Local validation and archive]
+  B --> C[Python performance calculations]
+  R[Relationships and targets] --> C
+  C --> D[Staging Sheets and Apps Script]
+  D --> E[Verify and promote accepted results]
+  E --> F[Environment-specific KV]
+  B --> G[UPW local SQLite and verified transactions]
+  R --> H[Lifecycle calculations]
+  G --> H
+  H --> I[Aggregates and simulated lists]
+  I --> F
+  H --> J[Private local profiles and lists]
+  K[Lark export] --> L[Local client update and readback]
+  L --> F
+  F --> M[Worker access checks and React dashboard]
+  J --> N[Local browser view]
+  M --> N
 ```
 
-| Layer | Technology | Responsibility and source of truth |
-| --- | --- | --- |
-| Acquisition | Python, Playwright, Chrome extension | Submit filters, wait for queries, process exports, split ranges and recover progress |
-| Local ETL | Python, pandas, openpyxl | Parse Excel/CSV, deduplicate, map cards/UIDs, apply refunds/FX, produce daily/monthly metrics and exceptions |
-| Publication | Shared Python pipeline, Apps Script | Refresh staging inputs, enforce environment locks/output hashes, read back and accept before promotion |
-| Aggregate storage | Google Sheets + Cloudflare KV | Sheets hold calculated aggregates; KV holds published environment-specific snapshots; visitors do not trigger calculations |
-| Web | React, TypeScript, vinext/Vite, Workers, Recharts | Filters, charts, tables, Excel/PDF export, themes and languages; Worker gates pages, assets and APIs |
-| Identity | SQLite-backed Durable Objects, scrypt, TOTP, cookies | Strongly consistent per-account credentials, MFA, sessions, status and permissions; directory and audit objects |
-| Onboarding | Lark Excel → local converter → CRM KV | Merge by request number, back up and verify by readback; no live Lark API integration yet |
-
-`db/` and `drizzle/` are scaffold files, not evidence that operational data uses D1. Account state uses Durable Objects; aggregates use Sheets/KV; source-level exports remain local.
-
-## 2. Metric rules: export windows are not accounting dates
-
-These are the **implemented rules**, not a proposed future specification. An export window determines which records are acquired; it does not necessarily determine their final reporting date. Changing date/status/amount/ownership rules requires source-coverage checks, a full staging recalculation and review of historical differences.
-
-| Source | Export/input condition | Current calculation |
-| --- | --- | --- |
-| UPB card openings | Exported by application time | Successful openings with a positive opening fee, dated by success time with application-time fallback; virtual/physical split; newer order versions replace older versions before status/fee filtering |
-| UPB manual cards | Full activation/binding/opening-success snapshot | Card-to-agent mapping only, not daily opening counts; zero-fee cards can still contribute mappings |
-| UPB recharge | Exported by creation time | Successful status, recharge amount and creation date; **not yet actual-paid amount plus update time** |
-| UPB transactions | Passto/Reap exported by update time; STX by transaction time; main-order filter | All channels currently aggregate by the row's transaction time. Compatible statuses include settled, authorization-success, completed and success; supported business types include purchases, cash withdrawals, refunds and redemptions. Flows net and deduplicate using status priority; **not settled purchases only** |
-| UPB Photon | Main orders exported by UTC+0 update time | Report by update time. Include settled purchases using the USD transaction amount and deduplicate by main order ID. |
-| UPW registration/cards | Relationship baseline + UID deltas; successful card snapshot | Unique users by registration date; unique user-card IDs by creation date, split by virtual/physical type |
-| UPW net consumption | Daily completed transactions in UTC+8 | Completed purchases + ATM withdrawals − refunds using user-card flow; newer order versions replace duplicate exports |
-
-UPB business days use **UTC+0**; UPW uses **UTC+8**. The operator's computer timezone is not the business timezone. Calendar-day arithmetic separately avoids daylight-saving errors.
-
-For Passto HKD, UPB uses historical USD/HKD rates from FRED DEXHKUS (Federal Reserve H.10): `USD = HKD / HKD_per_USD`, using the transaction date and the most recent published date on market holidays. Rates and audit outputs are retained locally. UPB total amount combines successful recharge for recharge-mode clients and net consumption for shared-mode clients. Cooperation modes, public BD lists and targets come from relationship configuration, not transaction exports.
-
-UPW maps the immediate upstream UID first, then the root-agent UID, retaining existing explicit exceptions. Internal/unconfigured ownership outside the public BD list is grouped under UPay in-house. This reporting rule is separate from permission to view in-house data. Relationship deltas merge by UID; neither file generation dates nor counts alone prove complete import coverage.
-
-Detailed rules: [UPB calculation](tools/upb-daily-pipeline/README_CN.md), [UPW calculation](tools/upw-daily-pipeline/README_CN.md), [UPB export](tools/upb-download/README.md), [UPW import](tools/upw-download/README.md).
-
-## 3. Daily operation and desktop layout
-
-Open `UPay每日数据操作台/00-打开操作中心.command`. Export UPW through the existing Chrome first, then follow:
-
-| Menu | Operation |
+| Implementation | Responsibilities |
 | --- | --- |
-| 1 | Download/backfill UPB sources |
-| 2 | Import UPW latest export → fast calculation → staging update; stop on any failure |
-| 3 | Fast UPB calculation and staging update |
-| Review | Check cutoff dates, amounts, cards, ownership and targets on staging |
-| 4 | Publish accepted UPW outputs to production |
-| 5 | Publish accepted UPB outputs to production |
-| 6 | Open the local status report: an acceptance snapshot, not live website monitoring |
-| 7 / 8 | Verify UPW / UPB staging again without recalculation or duplicate upload |
-| 9 / 10 | Open staging / production |
-| 11 | UPW already imported: fast staging update only |
-| 12 / 13 | Full UPB / UPW historical recalculation to staging; after review use 5 / 4 |
+| [UPB automation](tools/upb-download/README.md) and [UPW extension](tools/upw-download/README.md) | Playwright and a signed-in Chrome extension collect exports. Check filters, dates, manifests, counts and duplicates. |
+| [UPB](tools/upb-daily-pipeline/README_CN.md) and [UPW](tools/upw-daily-pipeline/README_CN.md) pipelines | pandas and openpyxl parse files and map cards and UIDs. Fast mode reuses parsed inputs by digest and recalculates history. Re-export corrections from the source first. |
+| [Lifecycle](tools/upw-download/staging_crm.py), [segments](tools/upw-download/segments.py) and [profiles](tools/upw-download/user_profiles.py) | SQLite tracks registrations, applications and coverage. Daily aggregation checks for duplicate orders across dates. Profiles and performance share [ownership logic](tools/upw-daily-pipeline/backfill_wallet_history.py). |
+| [Worker](worker.ts), [dashboard](app/page.tsx) and [profile view](components/wallet-profiles.tsx) | Cloudflare Workers enforce access and read KV snapshots. React, TypeScript and vinext load modules on demand and filter private lists in the browser. |
+| [Accounts](lib/security-http.ts) and [scope](lib/bd-scope.ts) | Durable Objects maintain accounts and sessions. Server-side filtering limits performance data. Session validation, TOTP, rate limits and audit records protect access. |
 
-Downloaded, imported, staging-accepted and production-published are separate states. Handle each platform independently. If an upload response is uncertain, use verification-only first.
+## Daily operations and release checks
 
-`02-原始数据` contains actual UPB/UPW directories, not aliases. UPW files are organized by transaction month, cards, relationships and mapping/targets; imports archive automatically. `06-账号管理` contains separate device-recovery launchers; routine team management is on the website. In `07-API客户更新`, place the latest Excel, run 02 for staging and, after review, 03 for production.
+- **Performance**. Open the desktop launcher `UPay每日数据操作台/00-打开操作中心.command`. For UPB, use 1 to download and 3 to update staging. For UPW, export via Chrome and choose 2 to import and stage, or 11 after import. Check the cutoff, daily amounts, cards, targets and attribution. Promote approved results with 4 for UPW or 5 for UPB. After a timeout use 7 or 8 to verify before retrying a write.
+- **Lifecycle**. Run [03-UPW-导入CRM批次.command](tools/upw-download/03-UPW-导入CRM批次.command) with the local CRM database, 60 consecutive days of imported transactions and their manifests. Check completion and coverage. This generates local files. Refreshing the website only reads a published snapshot.
+- **Lifecycle release**. Publish the verified simulated list `staging-segments.json` and summary `staging-crm.json` to staging KV keys `crm:wallet:staging:segments:v1` and `crm:wallet:staging:v1` respectively. Verify demo flags, batch digests, counts and daily amounts. Back up production first. Promote the accepted readback by changing only the environment marker and target keys from staging to production. Compare both published objects with the expected payloads and verify anonymous requests are denied.
+- **API clients**. Place the Lark workbook in the desktop `07-API客户更新` folder. Merge by request number, back up and verify by readback. Update each environment separately. Time since submission cannot establish time at the current step. See the [updater guide](tools/api-client-update/README.md).
 
-Desktop launchers are installed for a specific local checkout. The repository contains tool source, not recovery private keys, raw Excel or browser sessions. A new computer needs launchers and private configuration restored separately. See [console](tools/operations-console/README.md), [raw-directory migration](docs/RAW_DATA_MIGRATION_2026-11-11_CN.md) and [UPW layout](docs/UPW_DATA_LAYOUT_CN.md).
+## Permissions and private data
 
-## 4. Fast calculation without freezing historical corrections
+Platform access selects UPB, UPW or both. Performance scope selects one BD, all BDs excluding in-house activity, or all data. API clients, BD account management, exports and lifecycle access are separate grants. The primary account can inspect login times, outcomes and recorded IPs per account.
 
-Both fast modes **cache parsing of unchanged files while recalculating the complete business history**. They do not append yesterday's aggregates to old totals.
+**Lifecycle access covers all UPW user aggregates independently of BD performance scope.** The primary account has access by default. Others require an explicit grant from the primary account plus UPW access. Private files contain cross-BD data. Control file access separately. Keep `.local/`, SQLite files, real UIDs, raw workbooks, recovery keys, credentials and browser sessions out of Git and web assets.
 
-1. SHA-256 identifies file contents; parser fields, code/cache versions and dependency versions participate in cache identity.
-2. Cache hits reuse raw rows. New/changed files are parsed again. Corruption or cache-write failure falls back to source reads.
-3. Current relationships, modes, targets and UID deltas still participate in global deduplication, mapping, FX and daily/monthly aggregation on every run.
-4. Full mode bypasses caches and rereads all local history using the same business calculation. Backend historical corrections must first be exported again; neither mode fetches them implicitly.
-5. Checksummed compressed JSON preserves leading zeros, missing values and types without pickle deserialization. A source changing during a read stops the run.
+## Development and recovery
 
-Historical local checks recorded UPB full-with-cache-build at 534.48 seconds versus 144.18 seconds for a full cache hit, with nine byte-identical outputs. UPW recorded 16.27 seconds without cache versus 8.02 seconds fast, with seven identical outputs. These are specific-input observations, not performance guarantees, and exclude upload time. See [UPB modes](docs/UPB_CALCULATION_MODES_CN.md) and [UPW modes](docs/UPW_CALCULATION_MODES_CN.md).
-
-## 5. Environment and publication safeguards
-
-Staging refreshes input copies → calculates → uploads to staging Sheets → reads back daily amounts/cards/targets → refreshes/verifies the website snapshot → records success. Receipts include code digests and output hashes. Production checks the receipt, environment and hashes, then publishes those accepted CSVs **without recalculation**. Changed code or outputs require a new staging run.
-
-| Resource | Staging | Production |
-| --- | --- | --- |
-| Worker | `upay-bd-ranking-staging` | `upay-bd-ranking` |
-| Domain | staging.upaydashboard.com | upaydashboard.com |
-| Aggregate connections / KV | Separate staging Sheets, Apps Script, KV | Separate production resources |
-| Identity / recovery | Separate DO state, sessions and recovery public key | Separate DO state, sessions and recovery public key |
-| Client update | Local staging target | Explicit local production target |
-
-Code rollback does not roll back Sheets, KV or account state. Back up sources, release data and private configuration separately. Multi-sheet writes are not yet atomic; immutable batches and pointer-based promotion remain future work.
-
-## 6. Authentication, MFA and authorization
-
-`worker.ts` runs `securityAccess` before serving assets, pages or data APIs. Each account has a SQLite-backed Durable Object; the directory stores names and audit entries. Passwords use salted scrypt, authenticator seeds use account-bound authenticated encryption, and cookies use Secure, HttpOnly and SameSite=Strict. POST requests additionally enforce same-origin and CSRF. TOTP includes replay checks, failure limits and session-stage gates.
-
-First administrator sign-in migrates existing credentials → enrolls a TOTP authenticator → changes the initial password → opens the dashboard. Random temporary passwords issued for team account creation or reset remain valid until the owner changes the password or an administrator resets it again. Passwords already issued with an expiry still honor it. Password/status/permission resets revoke relevant old sessions. Staging accounts and passwords are not copied to production.
-
-| Permission | Effect |
-| --- | --- |
-| Assigned BD only | Server returns only that BD's daily/monthly rows, profiles and client applications |
-| All BDs, excluding in-house | Excludes UPay in-house from aggregates and details, not just one visible row |
-| All data, including in-house | Full authorized business scope |
-| Export reports | Independent grant; no longer hard-coded to primary-only |
-| View API client update | Independent grant; client records remain scoped by BD/in-house access |
-| Manage BD accounts | Delegated administrators manage BD accounts only and cannot promote themselves or manage the primary account |
-
-The primary account can create/disable/edit/reset team accounts. Editing does not repeat password entry; password/MFA resets require confirmation only, with optional MFA-reset reason. Authorization, session revocation and auditing remain enforced. Account creation retains identity re-verification. Current password limits are 6–128 characters; administrators must use MFA.
-
-Security pages load on demand and retain independent views for short navigation switches; returning after 30 seconds or using refresh reloads the page. Hidden views clear typed credentials/OTPs and do not retain one-time secret pages. Account lists do not fetch business dashboards; creation/editing loads BD choices in parallel, and editing reads only the selected account. Every submission still checks current sessions, permissions and CSRF.
-
-**Assigned BD is a searchable dropdown** populated from the environment's actual dashboard BD names, not historical account input. Server-side validation rejects misspellings and in-house labels and stores the canonical dashboard name.
-
-If the primary cannot sign in, use that environment's local launcher in `06-账号管理`. An independent Ed25519 device key signs a request; the server checks environment, a two-minute window and a one-use nonce, then clears old credentials/MFA/sessions and issues a one-hour temporary password. There is no public browser recovery entry. Possession of the private key grants recovery authority: protect and back it up separately. The owner reenrolls MFA and changes the password afterward. [Security guide](docs/STAGING_ACCOUNT_SECURITY_CN.md).
-
-## 7. Client-onboarding data boundaries
-
-Lark Excel → required-field validation (request number, status, legal entity) → merge by `Request No.` → old-snapshot backup → selected-environment KV update → readback comparison. Records absent from the latest file are retained. Limits are 2 MB and 5,000 applications. Each environment is updated separately. Real client records are not compiled into frontend assets.
-
-Application age uses submission date, with available completion date for ended applications. An export without node transitions or comments **cannot determine real current-step waiting time or reconstruct approval history**. Those require reliable instance/task/comment sources. Stable company-to-live-agent IDs, bidirectional approval updates and collaborative CRM workflows are not yet implemented. [Desktop updater](tools/api-client-update/README.md).
-
-## 8. Engineering concepts and implementation map
-
-| Concept | Implementation / entry point |
-| --- | --- |
-| ETL, dimensions, deduplication, reconciliation | `tools/upb-daily-pipeline/`, `tools/upw-daily-pipeline/`: separate source facts, mappings, targets and aggregates |
-| Asynchronous browser automation | `tools/upb-download/`, `tools/upw-download/chrome-extension/`: query completion is not inferred solely from fixed waits or changed counts; recovery retains progress |
-| Content-addressed caching and invalidation | UPB `build_business_history.py`, UPW `wallet_table_cache.py`: hashes, versions, validated serialization; cache parsing only |
-| Idempotency, recovery, release gates | `tools/daily-operations/90-系统维护/`: locks, hashes, acceptance receipts and readback; verify uncertain writes instead of repeating them |
-| Edge services and controlled snapshots | `app/api/dashboard/route.ts`, `worker.ts`: environment validation, last complete KV publication, trusted sync separated from visitor reads |
-| Authentication state machines and consistency | `lib/security-account.ts`, `security-objects.ts`: enroll/challenge/change/full stages, per-account SQLite, immediate revocation |
-| Authorization and row-level scope | `lib/security-http.ts`, `lib/bd-scope.ts`, `lib/api-clients.ts`: separate feature grants, server-side slicing and aggregate reconstruction |
-| Web security | `lib/security-crypto.ts`, `security-pages.ts`: hashes, TOTP, authenticated encryption, CSRF, nonce CSP, escaping, rate limits, signed device requests |
-| Product interaction and accessibility | `app/page.tsx`, `components/`: shared navigation, themes, languages, sorting, searchable keyboard-operable dropdowns; UI validation never replaces server checks |
-| Regression and reproducibility | `tests/`: synthetic data, fast/full output comparisons, Miniflare Worker/DO runtime, scope and recovery-environment isolation |
-
-## 9. Development, testing and deployment
-
-Use Node.js >=22.13 and Python 3 with the calculation tools' requirements. A clone does not restore real inputs or cloud authorization.
+Use Node.js 22.13 or later, Python 3 and the listed tool requirements. Configure private inputs, environment bindings and credentials separately. Use a dedicated Python virtual environment.
 
 ```sh
 npm ci
-npm run check:pipeline         # Python + Apps Script source parity + Node tests
-npm run build:staging
-node scripts/generate-worker-types.mjs
+python3 -m pip install -r tools/upw-download/requirements.txt -r tools/upw-daily-pipeline/requirements.txt
+python3 -m pip install -r tools/upb-download/requirements.txt -r tools/upb-daily-pipeline/requirements.txt
+npm run check:pipeline
 npx tsc --noEmit
-# Deploy website code only after authorization and staging acceptance
-npm run deploy:staging
-npm run deploy:production
+npm run build:staging
 ```
 
-The local Node 26 isolated test runner has experienced a native crash. Run its Node portion separately with `node --test --test-isolation=none tests/*.test.mjs tests/*.test.cjs` when needed; Python tests and Apps Script parity checks still must run. A runner crash is not a pass. Full real-data recalculation and live-backend acceptance require separate authorized local checks.
+Deploy staging with `npm run deploy:staging`. Test roles, dates, local and simulated views and mismatched files. Use `npm run deploy:production` only after acceptance and authorization. Verify bindings, deployed version, login protection and snapshot readback. Git pushes, Worker deployments, performance releases and lifecycle releases are independent. Check data compatibility during rollback and restore both lifecycle objects from the same backup when needed.
 
-Build with the correct `NEXT_PUBLIC_DEPLOYMENT_ENV`; Vite generates target Worker/KV/DO settings. DO migrations are environment-specific: never copy historical staging-reset migrations to production. Preserve existing secrets during deployment. Initial provisioning separately requires recovery public keys, private sync configuration and cloud permissions. Use pinned project tooling for deployment, generated types and verification.
-
-**Never commit** raw Excel/CSV, client snapshots, download/FX/parser caches, browser profiles, logs/backups, `.env*`, private sync settings, real credentials, recovery private keys or actual import-coverage manifests. Test credentials are synthetic. This public repository contains source, synthetic tests and documentation, not the business database. A Git push is not evidence of an online deployment.
-
-## 10. Next priorities
-
-1. **Reliable delivery:** CI, freshness/failure alerts, immutable batches and atomic version pointers; rehearse source-data and device-key recovery.
-2. **Metric governance:** version dates/statuses/FX rules and effective-dated ownership; re-export backend corrections and reconcile historical differences.
-3. **Client lifecycle:** stable customer IDs and one-to-many company/live-agent mapping, with scoped links into dashboards; then tasks, alerts and outcome tracking.
-4. **Approval synchronization:** obtain required permissions and ingest node/comment events with cursors, idempotency, retries and manual-import fallback.
-5. **Team/product readiness:** transactional business storage, private attachments, versioned configuration, tenant isolation and billing as justified. Single-company account scopes are not multi-tenant SaaS isolation.
-
-These are plans, not shipped promises. See the [historical roadmap](docs/PROJECT_ROADMAP_2026-10-29_CN.md); current source and this README supersede outdated status descriptions.
-
-### UPW user lifecycle
-
-The lifecycle module includes purchase activity, registration conversion, exact-day retention, review alerts and five customer segments. Select purchase dates within the verified 60-day coverage to compare against the immediately preceding equal-length period. Registration cohorts have independent date filters and 24, 72 or 168 hour observation windows. Missing coverage never becomes zero.
-
-“View user lifecycle (all UPW users)” appears under additional account permissions. The primary account always has access. Every other existing or new account defaults to denied, and only the primary account can grant it. Access also requires the Wallet platform permission and exposes Wallet-wide aggregates independently of BD performance scope. Revocation invalidates existing sessions. Export requires the separate report export permission.
-
-See tools/upw-download/README.md for collection and calculation details and docs/UPW_CRM_ROADMAP_CN.md for the roadmap. Raw transactions and real UID lists remain in ignored local storage. Environment-specific snapshots contain aggregates and simulated segment details. Matching private JSON files can be read in the browser without upload. Snapshot publication is separate from code deployment.
+Next priorities are investigating unresolved agency mappings and filling application history before evaluating retention and campaign impact. Current profiles do not yet include complete deposit, withdrawal, investment, sign-in or outreach history. See the [lifecycle roadmap](docs/UPW_CRM_ROADMAP_CN.md).

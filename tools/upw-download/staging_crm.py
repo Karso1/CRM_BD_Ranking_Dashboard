@@ -124,6 +124,8 @@ def build(end, *, lists=False):
 
     if lists:
         from segments import save_lists
+        from user_profiles import save_profiles
+        save_profiles(daily,end,summary,DEFAULT_DB)
         save_lists(daily,end,summary,DEFAULT_DB.parent)
     return summary
 

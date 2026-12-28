@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { WalletProfiles, type ProfileMeta } from "./wallet-profiles";
 import { WalletSegments, type SegmentMeta } from "./wallet-segments";
 import { RefreshCw } from "lucide-react";
 
@@ -10,7 +11,7 @@ type Period = {
 };
 type Group = {day:string;users:number;retained:Record<number,number|undefined>} & Partial<Record<1|3|7,[number|null,number|null,number]>>;
 type Snapshot = {
-  ranges:Record<string,Period>; segments?:SegmentMeta; end:string; daily:[string,number,number,number][]; periods:Period[];
+  ranges:Record<string,Period>; segments?:SegmentMeta; profiles?:ProfileMeta; end:string; daily:[string,number,number,number][]; periods:Period[];
   activation:null|{groups:Group[];retention:[number,number,number][]};
 };
 const num=(n:number)=>n.toLocaleString("en-US",{maximumFractionDigits:2});
@@ -55,7 +56,7 @@ export function WalletLifecycle({lang,back}:{lang:string;back:()=>void}) {
     }).catch(()=>{if(!ac.signal.aborted)setFailed(true)});
     return ()=>ac.abort();
   },[reload]);
-  const tabs=[t("消费活跃","Activity"),t("新客转化","Activation"),t("留存与预警","Retention & alerts"),t("数据覆盖","Coverage"),t("用户分群","Segments")];
+  const tabs=[t("消费活跃","Activity"),t("新客转化","Activation"),t("留存与预警","Retention & alerts"),t("数据覆盖","Coverage"),t("用户分群","Segments"),...(data?.profiles?[t("用户 360°","User 360°")]:[])];
   const metrics=[t("消费人数","Spenders"),t("消费笔数","Purchases"),t("消费金额 · USDT","Spend · USDT")];
   const first=data?.daily[0][0]??"";
   const last=data?.end??"";
@@ -135,6 +136,7 @@ export function WalletLifecycle({lang,back}:{lang:string;back:()=>void}) {
       </>}
       <article><div className="lc-row"><h2>{t("注册后指定日消费率","Purchase rate on day N")}</h2>{registrationFilter}</div><p>{cohortNote} · {t("当天消费人数 ÷ 已到该日的注册人数，与累计首刷率分开计算。","Spenders on the exact calendar day / eligible registrations.")}</p>
       <div className="lc-cards">{groups.length>0&&retention.map(([n,u,r])=><div key={n}>D{n}<strong>{u?rate(r,u):pending}</strong><small>{u?r+" / "+u:"—"}</small></div>)}</div></article></>}
+    {tab===5&&data.profiles&&<WalletProfiles key={data.profiles.batch} lang={lang} end={data.end} meta={data.profiles}/>}
     {tab===4&&<WalletSegments lang={lang} end={data.end} meta={data.segments}/>}
     {tab===3&&<article><h2>{t("数据来源与缺口","Sources and gaps")}</h2>
       {[[t("交易 · 消费频次与金额","Card purchases"),data.daily[0][0]+" – "+data.end],
