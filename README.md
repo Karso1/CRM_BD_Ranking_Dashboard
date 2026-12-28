@@ -4,6 +4,83 @@
 
 这套系统帮助运营团队回答三个问题：业绩由谁贡献，哪些用户需要跟进，数据能否追溯到原始记录。UP Business（UPB）和 UPay Wallet（UPW）分别计算业绩。用户生命周期目前仅覆盖 UPW。所有金额用于运营分析，财务结算以财务记录为准。
 
+<a name="learn"></a>
+
+## 项目学习地图
+
+[下载交互知识树](docs/learn/map.html) · 在 GitHub 文件页点击 **Download raw file**，用浏览器打开保存的 HTML。可离线展开 8 个分支、搜索 40 个主题、中英切换。源码、测试和完整章节链接需要联网。
+
+以仓库代码基线 [9234355](https://github.com/Karso1/CRM_BD_Ranking_Dashboard/tree/9234355) 为准。A3 与 B4 单独标记本机不同版本。练习使用合成数据，建议项尚未全部实现。
+
+**从你最关心的问题开始**
+
+- 这笔钱为什么算在这个 BD 名下？　[A5](docs/learn/a.zh.md#a5) → [C2](docs/learn/c.zh.md#c2) → [C3](docs/learn/c.zh.md#c3) → [C4](docs/learn/c.zh.md#c4) → [G4](docs/learn/g.zh.md#g4)
+- 密码正确为什么不能直接进首页？　[E1](docs/learn/e.zh.md#e1) → [E2](docs/learn/e.zh.md#e2) → [E3](docs/learn/e.zh.md#e3) → [E4](docs/learn/e.zh.md#e4) → [E5](docs/learn/e.zh.md#e5) → [F1](docs/learn/f.zh.md#f1)
+- 注册后一直没有首刷，该怎么跟进？　[D1](docs/learn/d.zh.md#d1) → [D3](docs/learn/d.zh.md#d3) → [D4](docs/learn/d.zh.md#d4) → [D5](docs/learn/d.zh.md#d5) → [H5](docs/learn/h.zh.md#h5)
+- 为什么网站还显示昨天的数据？　[G2](docs/learn/g.zh.md#g2) → [G3](docs/learn/g.zh.md#g3) → [H1](docs/learn/h.zh.md#h1) → [H2](docs/learn/h.zh.md#h2) → [H4](docs/learn/h.zh.md#h4)
+
+点击主枝打开完整章节，点击叶子直达小节。每个小节都给出源码位置、判断依据、风险和练习。
+
+**UPay**
+
+`├──` **[A · 从后台到原始文件](docs/learn/a.zh.md)**<br>
+`│  ├──` [A1 · 后台查询怎样变成文件](docs/learn/a.zh.md#a1)<br>
+`│  ├──` [A2 · 如何辨认自己的导出任务](docs/learn/a.zh.md#a2)<br>
+`│  ├──` [A3 · 分段下载与版本差异](docs/learn/a.zh.md#a3)<br>
+`│  ├──` [A4 · UPW 扩展和本机导入](docs/learn/a.zh.md#a4)<br>
+`│  └──` [A5 · 关系底表为何停在旧日期](docs/learn/a.zh.md#a5)
+
+`├──` **[B · UPB 的 Python 计算](docs/learn/b.zh.md)**<br>
+`│  ├──` [B1 · 从 Excel 到 DataFrame](docs/learn/b.zh.md#b1)<br>
+`│  ├──` [B2 · 开卡为何先去重再筛成功](docs/learn/b.zh.md#b2)<br>
+`│  ├──` [B3 · 充值、共享与重复计费](docs/learn/b.zh.md#b3)<br>
+`│  ├──` [B4 · 消费、退款、汇率和光子易](docs/learn/b.zh.md#b4)<br>
+`│  └──` [B5 · 如何把三张表汇总成日报](docs/learn/b.zh.md#b5)
+
+`├──` **[C · UPW 业绩和数据质量](docs/learn/c.zh.md)**<br>
+`│  ├──` [C1 · 为什么 ID 要按文本读](docs/learn/c.zh.md#c1)<br>
+`│  ├──` [C2 · 两次关联怎样决定 BD](docs/learn/c.zh.md#c2)<br>
+`│  ├──` [C3 · 为什么榜单自营与画像待核对能同时成立](docs/learn/c.zh.md#c3)<br>
+`│  ├──` [C4 · 一笔退款如何改变两个看板](docs/learn/c.zh.md#c4)<br>
+`│  └──` [C5 · 解析缓存究竟存什么](docs/learn/c.zh.md#c5)
+
+`├──` **[D · 生命周期、画像和运营判断](docs/learn/d.zh.md)**<br>
+`│  ├──` [D1 · SQLite 能回答哪些问题](docs/learn/d.zh.md#d1)<br>
+`│  ├──` [D2 · 60 天如何生成 1,830 个区间](docs/learn/d.zh.md#d2)<br>
+`│  ├──` [D3 · 首刷率、D7 与观察成熟度](docs/learn/d.zh.md#d3)<br>
+`│  ├──` [D4 · 从标签到跟进假设](docs/learn/d.zh.md#d4)<br>
+`│  └──` [D5 · 如何打开真实画像又不上传 UID](docs/learn/d.zh.md#d5)
+
+`├──` **[E · 从密码到登录成功](docs/learn/e.zh.md)**<br>
+`│  ├──` [E1 · 请求到达服务器后发生了什么](docs/learn/e.zh.md#e1)<br>
+`│  ├──` [E2 · 密码如何比对](docs/learn/e.zh.md#e2)<br>
+`│  ├──` [E3 · 密码正确为什么还进不去](docs/learn/e.zh.md#e3)<br>
+`│  ├──` [E4 · 扫码绑定与每 30 秒的动态码](docs/learn/e.zh.md#e4)<br>
+`│  └──` [E5 · 会话、Cookie 和撤销](docs/learn/e.zh.md#e5)
+
+`├──` **[F · 权限、日志和客户接入](docs/learn/f.zh.md)**<br>
+`│  ├──` [F1 · 角色、平台和数据范围如何组合](docs/learn/f.zh.md#f1)<br>
+`│  ├──` [F2 · 生命周期权限为何要单独开](docs/learn/f.zh.md#f2)<br>
+`│  ├──` [F3 · 登录 IP 保存在哪里](docs/learn/f.zh.md#f3)<br>
+`│  ├──` [F4 · 重置团队账号与恢复主账号](docs/learn/f.zh.md#f4)<br>
+`│  └──` [F5 · 一份 Lark Excel 如何变为客户详情](docs/learn/f.zh.md#f5)
+
+`├──` **[G · 从请求到可视化](docs/learn/g.zh.md)**<br>
+`│  ├──` [G1 · 打开网站为什么先看到外壳](docs/learn/g.zh.md#g1)<br>
+`│  ├──` [G2 · 缓存、重试与旧请求覆盖](docs/learn/g.zh.md#g2)<br>
+`│  ├──` [G3 · 跨月目标和默认月份](docs/learn/g.zh.md#g3)<br>
+`│  ├──` [G4 · 柱状图、累计面积图与贡献环图](docs/learn/g.zh.md#g4)<br>
+`│  └──` [G5 · 排名、代理活跃和导出](docs/learn/g.zh.md#g5)
+
+`└──` **[H · 发布、排错与下一阶段](docs/learn/h.zh.md)**<br>
+`   ├──` [H1 · 一次业绩发布的证据链](docs/learn/h.zh.md#h1)<br>
+`   ├──` [H2 · Sheets、Apps Script 和 KV 各做什么](docs/learn/h.zh.md#h2)<br>
+`   ├──` [H3 · 生命周期发布与回滚](docs/learn/h.zh.md#h3)<br>
+`   ├──` [H4 · 超时、报错与重新核验](docs/learn/h.zh.md#h4)<br>
+`   └──` [H5 · 如何把看板发展成 CRM](docs/learn/h.zh.md#h5)
+
+---
+
 ## 按任务找入口
 
 | 要做的事 | 入口 | 先核对什么 |
@@ -105,3 +182,32 @@ npm run build:staging
 网站发布使用 `npm run deploy:staging`。测试角色、日期、真实与模拟文件切换及错误批次后，经授权再使用 `npm run deploy:production`。发布后检查环境绑定、版本、登录保护和快照读回。Git 推送、Worker 部署、业绩发布、生命周期发布各自独立。回退代码时也要核对数据版本，必要时从备份成对恢复生命周期快照。
 
 下一步优先核查未匹配代理、补齐申请历史，再评估留存与活动效果。当前画像不包含完整的充提、理财、登录及触达历史。[生命周期路线图](docs/UPW_CRM_ROADMAP_CN.md)
+
+## 实施手册与历史经验
+
+### 新电脑如何恢复工作环境
+
+1. 源码提供程序和合成测试。另行恢复受控原始数据、代理关系与目标、环境私密配置、浏览器扩展和桌面入口。不要将本机数据目录设为静态资源。账号状态由各环境的 Durable Objects 管理。仓库中的数据库脚手架无法代替线上账号状态或本机 CRM 库。
+2. 桌面 `02-原始数据` 保存两平台实际文件。UPW 按交易月份、卡片、关系和配置分类。`06-账号管理` 放主账号恢复入口。先在隔离环境确认路径、权限和备份，再接入正式资源。[目录迁移](docs/RAW_DATA_MIGRATION_2026-11-11_CN.md) · [UPW 分类](docs/UPW_DATA_LAYOUT_CN.md) · [操作中心](tools/operations-console/README.md)
+3. 操作中心 6 查看本机上次验收状态，9 / 10 打开测试或正式站，11 处理已导入 UPW，12 / 13 分别完整重算 UPB / UPW 到测试。修改日期、金额、状态或汇率规则后，重新导出受影响期间，比较同一输入下完整与快速结果，再验收。
+
+### 排查金额、权限与速度
+
+| 现象 | 源码中的判断 | 先做什么 |
+| --- | --- | --- |
+| StraitsX 金额变化 | 新表取交易原始金额，旧表取交易金额。旧表的原始交易金额可能是商户币种 | 核对原表列名与币种，再核对汇率和收支方向 |
+| 缓存突然大量未命中 | 解析代码、依赖或内容摘要改变可导致失效。损坏时回退源文件 | 先看命中、重新解析、修复数，再分开计时下载、解析、汇总、上传 |
+| 绑定 BD 保存失败 | 下拉从本环境看板取得名单，服务端再次校验 | 先确认该环境已发布新 BD。禁止用自营名作为单一 BD |
+| 安全页再次打开很快 | [安全面板](components/security-panel.tsx) 短期复用，重新进入时超过 30 秒或手动刷新会重读。隐藏时清除密码、验证码，临时秘密页卸载 | 核对当前会话，不能把页面缓存当作长期授权 |
+| 客户申请少了一条 | [客户校验](lib/api-clients.ts) 检查必填字段和重复编号，校验上限为 5,000 条。网页请求体限制与本机导入路径应分别检查 | 用编号追踪源表、转换、备份、目标环境读回和当前 BD 过滤 |
+
+旧版记录的一次本机实验中，UPB 完整建缓存 534.48 秒、全命中 144.18 秒，9 个输出一致。UPW 对应为 16.27 秒与 8.02 秒，7 个输出一致。仅供理解缓存收益，不包含云端传输，也不代表当前性能承诺。[UPB 实验](docs/UPB_CALCULATION_MODES_CN.md) · [UPW 实验](docs/UPW_CALCULATION_MODES_CN.md)
+
+### 维护清单
+
+- **开发**　修改 Worker 绑定后运行 `node scripts/generate-worker-types.mjs` 并复查类型。构建时核对 `NEXT_PUBLIC_DEPLOYMENT_ENV` 和 [Vite 配置](vite.config.ts)。测试 Worker 为 `upay-bd-ranking-staging`，正式为 `upay-bd-ranking`。分开管理 Sheets、同步连接、KV、账号、恢复公钥和迁移。切勿复制历史测试重置迁移到生产。
+- **测试**　若 Node 26 隔离子进程发生原生崩溃，先换项目兼容版本复跑完整套件。诊断可单独执行 `node --test --test-isolation=none tests/*.test.mjs tests/*.test.cjs`，另跑 Python 和 Apps Script 检查。崩溃或跳过都不能记为通过。合成测试无法验证真实后台当日是否完整导出。
+- **账号**　新增账号要求近期身份复核。团队重置通过确认操作，仍检查管理权限并写入审计。管理员必须绑定验证器。设备恢复依赖单独保存的 Ed25519 私钥，丢失或泄露应立即启动密钥处置流程。[安全操作记录](docs/STAGING_ACCOUNT_SECURITY_CN.md)
+- **规划**　先增加自动回归、数据延迟告警与恢复演练，再做口径版本、稳定代理 ID、审批事件和跟进效果。对外提供多组织服务前需单独设计租户隔离、附件权限、数据保留与计费。[早期路线图](docs/PROJECT_ROADMAP_2026-10-29_CN.md) · [历史发布](docs/PRODUCTION_RELEASE_2026-11-26_CN.md) · [旧版完整 README](https://github.com/Karso1/CRM_BD_Ranking_Dashboard/blob/8dd0058/README.md)
+
+[返回知识树](#learn)
